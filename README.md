@@ -6,6 +6,12 @@ Terminal ligera para **Linux y Windows**, hecha 100 % en Rust y pensada para usa
 - Solo redibuja cuando algo cambia, así que en reposo no consume CPU.
 - Usa unos 15 MB de RAM y el binario ocupa unos 4 MB.
 
+## Descargar
+
+Los binarios para Linux y Windows están en [Releases](https://github.com/NovaTechdDes/novaterm/releases).
+Se compilan solos con GitHub Actions en cada push a `main`; para publicar una versión nueva, sube
+`version` en `Cargo.toml`.
+
 ## Compilar
 
 ```bash
