@@ -1,3 +1,5 @@
+<img src="assets/icon/icon.png" width="96" alt="Icono de NovaTerm">
+
 # NovaTerm
 
 Terminal ligera para **Linux y Windows**, hecha 100 % en Rust y pensada para usar **Claude Code**.

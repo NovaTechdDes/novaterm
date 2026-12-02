@@ -17,6 +17,10 @@ softbuffer = "0.4.8"
 # Ventanas multiplataforma
 winit = "0.30.13"
 
+[build-dependencies]
+# Incrusta el icono en el .exe de Windows (en Linux no hace nada)
+winresource = "0.1"
+
 [profile.release]
 opt-level = 3
 lto = true

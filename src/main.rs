@@ -28,7 +28,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Icon, Window, WindowId};
 
 use crate::colors::Palette;
 use crate::font::Fonts;
@@ -40,6 +40,12 @@ const FONT_PX: f32 = 15.0;
 /// Margen alrededor del texto en píxeles lógicos.
 const PADDING: f64 = 6.0;
 const APP_NAME: &str = "NovaTerm";
+/// Icono de la ventana: 64x64 RGBA sin cabecera (lo genera assets/icon/make_icon.py).
+const ICON_RGBA: &[u8] = include_bytes!("../assets/icon/icon-64.rgba");
+
+fn window_icon() -> Option<Icon> {
+    Icon::from_rgba(ICON_RGBA.to_vec(), 64, 64).ok()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
@@ -579,6 +585,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let attrs = Window::default_attributes()
             .with_title(APP_NAME)
+            .with_window_icon(window_icon())
             .with_inner_size(LogicalSize::new(960.0, 600.0))
             .with_min_inner_size(LogicalSize::new(320.0, 200.0));
         let window = Arc::new(el.create_window(attrs).expect("no se pudo crear la ventana"));
