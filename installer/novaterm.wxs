@@ -2,11 +2,8 @@
 <!--
   Instalador .msi de NovaTerm para Windows (WiX Toolset v5).
 
-  Lo compila GitHub Actions (.github/workflows/release.yml). A mano, en Windows:
-    dotnet tool install --global wix --version 5.0.2
-    wix extension add -g WixToolset.UI.wixext/5.0.2
-    wix build installer/novaterm.wxs -arch x64 -ext WixToolset.UI.wixext -culture es-ES ^
-      -d Version=0.2.1 -d ExePath=target/release/novaterm.exe -o novaterm.msi
+  Lo compila GitHub Actions: los comandos exactos (instalar WiX 5.0.2 y "wix build")
+  están en el paso "Instalador .msi (Windows)" de .github/workflows/release.yml.
 
   Durante la instalación se muestran dos opciones (las dos marcadas por defecto):
     - DESKTOPSHORTCUT: acceso directo en el escritorio.
