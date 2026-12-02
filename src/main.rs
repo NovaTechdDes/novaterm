@@ -10,6 +10,7 @@
 mod colors;
 mod font;
 mod input;
+mod paste;
 mod render;
 mod session;
 mod update;
@@ -260,9 +261,28 @@ impl App {
         }
     }
 
-    fn paste(&mut self) {
-        let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) else { return };
+    /// Pega lo que haya en el portapapeles: texto, archivos copiados (su ruta) o una
+    /// imagen (se guarda como PNG y se pega su ruta). Devuelve `false` si no pegó nada.
+    fn paste(&mut self) -> bool {
+        let Some(cb) = self.clipboard.as_mut() else { return false };
+        // El texto va primero: Excel o Word copian texto e imagen a la vez.
+        let text = if let Some(text) = cb.get_text().ok().filter(|t| !t.is_empty()) {
+            text
+        } else if let Some(files) = cb.get().file_list().ok().filter(|f| !f.is_empty()) {
+            files.iter().map(|p| paste::quote_path(p)).collect()
+        } else if let Ok(img) = cb.get_image() {
+            match paste::save_png(img.width, img.height, &img.bytes) {
+                Ok(path) => paste::quote_path(&path),
+                Err(e) => {
+                    eprintln!("No se pudo guardar la imagen: {e}");
+                    return false;
+                }
+            }
+        } else {
+            return false;
+        };
         self.paste_text(&text);
+        true
     }
 
     fn paste_text(&mut self, text: &str) {
@@ -369,13 +389,18 @@ impl App {
                 (Some('k'), _) => return self.new_tab(true),
                 (Some('w'), _) => return self.close_tab(self.active, el),
                 (Some('c'), _) => return self.copy_selection(),
-                (Some('v'), _) => return self.paste(),
+                (Some('v'), _) => {
+                    self.paste();
+                    return;
+                }
                 (_, Key::Named(NamedKey::Tab)) => return self.switch_tab(-1),
                 _ => {}
             }
         }
         if ctrl && !shift && !alt {
             match (ch, &event.logical_key) {
+                // Si no hay nada que pegar, Ctrl+V llega al programa.
+                (Some('v'), _) if self.paste() => return,
                 (_, Key::Named(NamedKey::Tab)) => return self.switch_tab(1),
                 (Some('+') | Some('='), _) => return self.set_font_px(self.font_px + 1.0),
                 (Some('-'), _) => return self.set_font_px(self.font_px - 1.0),
@@ -389,7 +414,10 @@ impl App {
                 Key::Named(NamedKey::PageDown) => Some(Scroll::PageDown),
                 Key::Named(NamedKey::Home) => Some(Scroll::Top),
                 Key::Named(NamedKey::End) => Some(Scroll::Bottom),
-                Key::Named(NamedKey::Insert) => return self.paste(),
+                Key::Named(NamedKey::Insert) => {
+                    self.paste();
+                    return;
+                }
                 _ => None,
             };
             if let Some(scroll) = scroll {
@@ -535,7 +563,9 @@ impl App {
                     self.paste();
                 }
             }
-            (MouseButton::Middle, true) => self.paste(),
+            (MouseButton::Middle, true) => {
+                self.paste();
+            }
             _ => {}
         }
     }
@@ -695,9 +725,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // Arrastrar un archivo a la ventana escribe su ruta (útil para pasar imágenes a Claude).
             WindowEvent::DroppedFile(path) => {
-                let p = path.to_string_lossy();
-                let quoted = if p.contains(' ') { format!("\"{p}\" ") } else { format!("{p} ") };
-                self.paste_text(&quoted);
+                self.paste_text(&paste::quote_path(&path));
             }
             _ => {}
         }
@@ -709,6 +737,7 @@ fn main() {
         .build()
         .expect("no se pudo crear el bucle de eventos");
     update::cleanup();
+    paste::cleanup();
     update::start_checker(event_loop.create_proxy());
     let mut app = App::new(event_loop.create_proxy());
     if let Err(e) = event_loop.run_app(&mut app) {

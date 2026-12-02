@@ -1,6 +1,6 @@
 [package]
 name = "novaterm"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 description = "Terminal ligera para Linux y Windows, pensada para usar Claude Code"
 license = "MIT"
@@ -10,8 +10,10 @@ license = "MIT"
 ab_glyph = "0.2"
 # Emulación de terminal + PTY (Linux) / ConPTY (Windows)
 alacritty_terminal = { version = "0.26.0", default-features = false }
-# Portapapeles multiplataforma (sin soporte de imágenes para ahorrar peso)
-arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# Portapapeles multiplataforma (texto, archivos e imágenes)
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control", "image-data"] }
+# Guarda como PNG las imágenes pegadas
+png = "0.18"
 # Dibujo por CPU directamente en la ventana (sin GPU)
 softbuffer = "0.4.8"
 # Ventanas multiplataforma

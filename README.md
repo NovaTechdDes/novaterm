@@ -57,7 +57,8 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 | `Ctrl+Shift+K` / botón `✻ claude` | Pestaña nueva que abre Claude Code |
 | `Ctrl+Shift+W` / `×` / clic central en la pestaña | Cerrar pestaña |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Pestaña siguiente / anterior |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copiar / pegar |
+| `Ctrl+V` / `Ctrl+Shift+V` | Pegar texto, archivos (su ruta) o una imagen (se guarda como PNG temporal y se escribe su ruta) |
+| `Ctrl+Shift+C` | Copiar |
 | Clic derecho | Copia si hay selección; si no, pega |
 | Doble / triple clic | Seleccionar palabra / línea |
 | `Shift+Enter` | Salto de línea dentro de Claude Code |
@@ -73,6 +74,7 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 | `src/session.rs` | Cada pestaña: una shell en un PTY (Linux) o en ConPTY (Windows) |
 | `src/render.rs` | Dibuja el texto, los colores, el cursor, la selección y la barra de pestañas |
 | `src/input.rs` | Convierte las teclas en las secuencias que esperan los programas de terminal |
+| `src/paste.rs` | Guarda como PNG las imágenes pegadas y borra las de más de 7 días |
 | `src/font.rs` | Fuente incluida, fuentes de respaldo bajo demanda y caché de letras |
 | `src/colors.rs` | El tema oscuro y la paleta de 256 colores |
 | `src/update.rs` | Busca versiones nuevas en GitHub Releases y actualiza con un clic |
