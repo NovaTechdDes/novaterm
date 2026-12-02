@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
@@ -56,15 +57,19 @@ pub struct Session {
     pub title: String,
     pub term: Arc<FairMutex<Term<Listener>>>,
     notifier: Notifier,
+    /// Proceso de la shell.
+    pid: Option<u32>,
 }
 
 impl Session {
+    /// `dir` es la carpeta donde se abre; si es `None` se usa la inicial.
     pub fn spawn(
         id: u64,
         proxy: EventLoopProxy<UserEvent>,
         size: TermSize,
         cell_w: usize,
         cell_h: usize,
+        dir: Option<PathBuf>,
     ) -> std::io::Result<Self> {
         let listener = Listener { id, proxy };
 
@@ -77,19 +82,28 @@ impl Session {
         env.insert("TERM_PROGRAM".to_string(), "novaterm".to_string());
 
         let options = tty::Options {
-            shell: None, // shell por defecto: $SHELL en Linux, PowerShell en Windows
-            working_directory: start_dir(),
+            shell: shell(),
+            working_directory: dir.or_else(start_dir),
             drain_on_exit: false,
             env,
             ..Default::default()
         };
 
         let pty = tty::new(&options, window_size(size, cell_w, cell_h), id)?;
+        #[cfg(windows)]
+        let pid = pty.child_watcher().pid().map(|p| p.get());
+        #[cfg(not(windows))]
+        let pid = Some(pty.child().id());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
 
-        Ok(Session { id, title: "terminal".into(), term, notifier })
+        Ok(Session { id, title: "terminal".into(), term, notifier, pid })
+    }
+
+    /// Carpeta en la que está la shell ahora mismo.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        self.pid.and_then(crate::cwd::of_process)
     }
 
     /// Envía bytes al proceso (teclado, pegar, respuestas a la terminal...).
@@ -116,6 +130,19 @@ pub fn window_size(size: TermSize, cell_w: usize, cell_h: usize) -> WindowSize {
         cell_width: cell_w as u16,
         cell_height: cell_h as u16,
     }
+}
+
+/// PowerShell en Windows, avisando de su carpeta (ver `cwd.rs`).
+#[cfg(windows)]
+fn shell() -> Option<tty::Shell> {
+    let init = format!("\"{}\"", crate::cwd::POWERSHELL_INIT);
+    Some(tty::Shell::new("powershell".into(), vec!["-NoExit".into(), "-Command".into(), init]))
+}
+
+/// En Linux, la shell por defecto: $SHELL.
+#[cfg(not(windows))]
+fn shell() -> Option<tty::Shell> {
+    None
 }
 
 /// Carpeta inicial: el primer argumento si es una carpeta (`novaterm ~/proyecto`), si no el home.

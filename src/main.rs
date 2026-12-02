@@ -8,6 +8,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod colors;
+mod cwd;
 mod font;
 mod input;
 mod paste;
@@ -193,7 +194,9 @@ impl App {
         self.next_id += 1;
         // Se calcula el tamaño contando la pestaña nueva (la barra puede cambiar).
         let size = self.grid_size();
-        match Session::spawn(id, self.proxy.clone(), size, self.fonts.cell_w, self.fonts.cell_h) {
+        // La terminal nueva se abre en la carpeta de la pestaña activa.
+        let dir = self.sessions.get(self.active).and_then(Session::cwd);
+        match Session::spawn(id, self.proxy.clone(), size, self.fonts.cell_w, self.fonts.cell_h, dir) {
             Ok(mut s) => {
                 if with_claude {
                     s.title = "claude".into();

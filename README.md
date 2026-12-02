@@ -53,8 +53,8 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 
 | Atajo | Acción |
 |---|---|
-| `Ctrl+Shift+T` / botón `+` | Pestaña nueva |
-| `Ctrl+Shift+K` / botón `✻ claude` | Pestaña nueva que abre Claude Code |
+| `Ctrl+Shift+T` / botón `+` | Pestaña nueva en la misma carpeta que la activa |
+| `Ctrl+Shift+K` / botón `✻ claude` | Pestaña nueva que abre Claude Code en la misma carpeta que la activa |
 | `Ctrl+Shift+W` / `×` / clic central en la pestaña | Cerrar pestaña |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Pestaña siguiente / anterior |
 | `Ctrl+V` / `Ctrl+Shift+V` | Pegar texto, archivos (su ruta) o una imagen (se guarda como PNG temporal y se escribe su ruta) |
@@ -72,6 +72,7 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 |---|---|
 | `src/main.rs` | La ventana, las pestañas, los atajos, el ratón y el portapapeles |
 | `src/session.rs` | Cada pestaña: una shell en un PTY (Linux) o en ConPTY (Windows) |
+| `src/cwd.rs` | Averigua en qué carpeta está la shell de una pestaña |
 | `src/render.rs` | Dibuja el texto, los colores, el cursor, la selección y la barra de pestañas |
 | `src/input.rs` | Convierte las teclas en las secuencias que esperan los programas de terminal |
 | `src/paste.rs` | Guarda como PNG las imágenes pegadas y borra las de más de 7 días |
