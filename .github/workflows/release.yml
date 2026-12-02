@@ -41,7 +41,7 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Instalar Rust
         uses: dtolnay/rust-toolchain@stable
@@ -75,7 +75,7 @@ jobs:
           Compress-Archive -Path target/${{ matrix.target }}/release/novaterm.exe `
             -DestinationPath dist/novaterm-${{ matrix.name }}.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: novaterm-${{ matrix.name }}
           path: dist/*
@@ -85,7 +85,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Leer versión de Cargo.toml
         id: version
@@ -93,7 +93,7 @@ jobs:
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
