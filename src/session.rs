@@ -76,7 +76,7 @@ impl Session {
 
         let options = tty::Options {
             shell: None, // shell por defecto: $SHELL en Linux, PowerShell en Windows
-            working_directory: home_dir(),
+            working_directory: start_dir(),
             drain_on_exit: false,
             env,
             ..Default::default()
@@ -114,6 +114,15 @@ pub fn window_size(size: TermSize, cell_w: usize, cell_h: usize) -> WindowSize {
         cell_width: cell_w as u16,
         cell_height: cell_h as u16,
     }
+}
+
+/// Carpeta inicial: el primer argumento si es una carpeta (`novaterm ~/proyecto`), si no el home.
+fn start_dir() -> Option<std::path::PathBuf> {
+    std::env::args_os()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(home_dir)
 }
 
 fn home_dir() -> Option<std::path::PathBuf> {

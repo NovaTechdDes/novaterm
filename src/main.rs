@@ -583,11 +583,20 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gfx.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        #[allow(unused_mut)]
+        let mut attrs = Window::default_attributes()
             .with_title(APP_NAME)
             .with_window_icon(window_icon())
             .with_inner_size(LogicalSize::new(960.0, 600.0))
             .with_min_inner_size(LogicalSize::new(320.0, 200.0));
+        // Mismo id que el .desktop, para que el escritorio asocie la ventana con el lanzador
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = WindowAttributesExtWayland::with_name(attrs, "novaterm", "novaterm");
+            attrs = WindowAttributesExtX11::with_name(attrs, "novaterm", "novaterm");
+        }
         let window = Arc::new(el.create_window(attrs).expect("no se pudo crear la ventana"));
         let context = softbuffer::Context::new(window.clone()).expect("softbuffer: contexto");
         let surface = softbuffer::Surface::new(&context, window.clone()).expect("softbuffer: superficie");
