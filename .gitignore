@@ -1,0 +1,19 @@
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Editors / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment / secrets
+.env
+.env.*

@@ -1,0 +1,652 @@
+//! NovaTerm: terminal ligera para Linux y Windows, pensada para Claude Code.
+//!
+//! - Dibujo 100 % por CPU (softbuffer), sin GPU.
+//! - Solo redibuja cuando algo cambia: en reposo no consume CPU.
+//! - Pestañas, copiar/pegar, historial y un botón para abrir Claude Code.
+
+// En Windows (release) no abrir una consola extra junto a la ventana.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod colors;
+mod font;
+mod input;
+mod render;
+mod session;
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::Event as TermEvent;
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::NamedColor;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowId};
+
+use crate::colors::Palette;
+use crate::font::Fonts;
+use crate::render::{Frame, TabBar};
+use crate::session::{Session, TermSize, UserEvent};
+
+/// Tamaño de letra base en píxeles lógicos.
+const FONT_PX: f32 = 15.0;
+/// Margen alrededor del texto en píxeles lógicos.
+const PADDING: f64 = 6.0;
+const APP_NAME: &str = "NovaTerm";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    Tab(usize),
+    Close(usize),
+    Plus,
+    Claude,
+    Nothing,
+}
+
+struct Gfx {
+    window: Arc<Window>,
+    surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    // El contexto debe vivir tanto como la superficie.
+    _context: softbuffer::Context<Arc<Window>>,
+}
+
+struct App {
+    proxy: EventLoopProxy<UserEvent>,
+    gfx: Option<Gfx>,
+    fonts: Fonts,
+    palette: Palette,
+    font_px: f32,
+    scale: f64,
+    sessions: Vec<Session>,
+    active: usize,
+    next_id: u64,
+    mods: ModifiersState,
+    mouse: (f64, f64),
+    left_down: bool,
+    last_click: Option<(Instant, u8)>,
+    hover: Hit,
+    focused: bool,
+    scroll_acc: f64,
+    clipboard: Option<arboard::Clipboard>,
+}
+
+impl App {
+    fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+        App {
+            proxy,
+            gfx: None,
+            fonts: Fonts::new(FONT_PX),
+            palette: Palette::new(),
+            font_px: FONT_PX,
+            scale: 1.0,
+            sessions: Vec::new(),
+            active: 0,
+            next_id: 1,
+            mods: ModifiersState::empty(),
+            mouse: (0.0, 0.0),
+            left_down: false,
+            last_click: None,
+            hover: Hit::Nothing,
+            focused: true,
+            scroll_acc: 0.0,
+            clipboard: arboard::Clipboard::new().ok(),
+        }
+    }
+
+    // ---------- Geometría ----------
+
+    fn padding(&self) -> usize {
+        (PADDING * self.scale).round() as usize
+    }
+
+    fn window_px(&self) -> (usize, usize) {
+        self.gfx.as_ref().map_or((800, 600), |g| {
+            let s = g.window.inner_size();
+            (s.width as usize, s.height as usize)
+        })
+    }
+
+    fn tab_bar(&self) -> TabBar {
+        TabBar::layout(self.sessions.len(), self.window_px().0, &self.fonts)
+    }
+
+    fn grid_size(&self) -> TermSize {
+        let (w, h) = self.window_px();
+        let pad = self.padding();
+        let bar = self.tab_bar().height;
+        TermSize {
+            cols: (w.saturating_sub(2 * pad) / self.fonts.cell_w).max(2),
+            rows: (h.saturating_sub(bar + 2 * pad) / self.fonts.cell_h).max(1),
+        }
+    }
+
+    /// Convierte una posición del ratón en (columna, fila visible, lado de la celda).
+    fn cell_at(&self, x: f64, y: f64) -> (usize, usize, Side) {
+        let pad = self.padding() as f64;
+        let top = (self.tab_bar().height + self.padding()) as f64;
+        let size = self.grid_size();
+        let fx = ((x - pad) / self.fonts.cell_w as f64).max(0.0);
+        let fy = ((y - top) / self.fonts.cell_h as f64).max(0.0);
+        let col = (fx as usize).min(size.cols - 1);
+        let row = (fy as usize).min(size.rows - 1);
+        let side = if fx.fract() < 0.5 { Side::Left } else { Side::Right };
+        (col, row, side)
+    }
+
+    fn hit_test(&self, x: f64, y: f64) -> Hit {
+        let bar = self.tab_bar();
+        if y >= bar.height as f64 {
+            return Hit::Nothing;
+        }
+        let x = x as usize;
+        let inside = |(bx, bw): (usize, usize)| x >= bx && x < bx + bw;
+        for (i, &(tx, tw)) in bar.tabs.iter().enumerate() {
+            if inside((tx, tw)) {
+                return if x >= tx + tw - bar.close_w { Hit::Close(i) } else { Hit::Tab(i) };
+            }
+        }
+        if inside(bar.plus) {
+            Hit::Plus
+        } else if inside(bar.claude) {
+            Hit::Claude
+        } else {
+            Hit::Nothing
+        }
+    }
+
+    fn request_redraw(&self) {
+        if let Some(g) = &self.gfx {
+            g.window.request_redraw();
+        }
+    }
+
+    fn update_title(&self) {
+        if let (Some(g), Some(s)) = (&self.gfx, self.sessions.get(self.active)) {
+            g.window.set_title(&format!("{} — {APP_NAME}", s.title));
+        }
+    }
+
+    // ---------- Pestañas ----------
+
+    fn new_tab(&mut self, with_claude: bool) {
+        let id = self.next_id;
+        self.next_id += 1;
+        // Se calcula el tamaño contando la pestaña nueva (la barra puede cambiar).
+        let size = self.grid_size();
+        match Session::spawn(id, self.proxy.clone(), size, self.fonts.cell_w, self.fonts.cell_h) {
+            Ok(mut s) => {
+                if with_claude {
+                    s.title = "claude".into();
+                    // La shell lee esto en cuanto arranca.
+                    s.write(b"claude\r".to_vec());
+                }
+                self.sessions.push(s);
+                self.active = self.sessions.len() - 1;
+            }
+            Err(e) => eprintln!("No se pudo iniciar la shell: {e}"),
+        }
+        self.update_title();
+        self.request_redraw();
+    }
+
+    fn close_tab(&mut self, index: usize, el: &ActiveEventLoop) {
+        if index >= self.sessions.len() {
+            return;
+        }
+        self.sessions.remove(index);
+        if self.sessions.is_empty() {
+            el.exit();
+            return;
+        }
+        if self.active >= index && self.active > 0 {
+            self.active -= 1;
+        }
+        self.update_title();
+        self.request_redraw();
+    }
+
+    fn switch_tab(&mut self, delta: isize) {
+        let n = self.sessions.len() as isize;
+        if n > 0 {
+            self.active = ((self.active as isize + delta).rem_euclid(n)) as usize;
+            self.update_title();
+            self.request_redraw();
+        }
+    }
+
+    fn resize_all(&mut self) {
+        let size = self.grid_size();
+        let (cw, ch) = (self.fonts.cell_w, self.fonts.cell_h);
+        for s in &mut self.sessions {
+            s.resize(size, cw, ch);
+        }
+        self.request_redraw();
+    }
+
+    fn set_font_px(&mut self, px: f32) {
+        self.font_px = px.clamp(8.0, 40.0);
+        self.fonts.set_size(self.font_px * self.scale as f32);
+        self.resize_all();
+    }
+
+    // ---------- Portapapeles ----------
+
+    fn copy_selection(&mut self) {
+        let Some(s) = self.sessions.get(self.active) else { return };
+        let text = s.term.lock().selection_to_string();
+        if let (Some(text), Some(cb)) = (text, self.clipboard.as_mut()) {
+            if !text.is_empty() {
+                let _ = cb.set_text(text);
+            }
+        }
+    }
+
+    fn paste(&mut self) {
+        let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) else { return };
+        self.paste_text(&text);
+    }
+
+    fn paste_text(&mut self, text: &str) {
+        let Some(s) = self.sessions.get(self.active) else { return };
+        let bracketed = {
+            let mut term = s.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.mode().contains(TermMode::BRACKETED_PASTE)
+        };
+        s.write(input::paste_bytes(text, bracketed));
+    }
+
+    // ---------- Eventos de la terminal ----------
+
+    fn on_term_event(&mut self, id: u64, event: TermEvent, el: &ActiveEventLoop) {
+        let Some(index) = self.sessions.iter().position(|s| s.id == id) else { return };
+        let is_active = index == self.active;
+        match event {
+            TermEvent::Wakeup => {
+                if is_active {
+                    self.request_redraw();
+                }
+            }
+            TermEvent::Title(title) => {
+                self.sessions[index].title = title;
+                self.update_title();
+                self.request_redraw();
+            }
+            TermEvent::ResetTitle => {
+                self.sessions[index].title = "terminal".into();
+                self.update_title();
+                self.request_redraw();
+            }
+            TermEvent::PtyWrite(text) => self.sessions[index].write(text.into_bytes()),
+            TermEvent::ClipboardStore(_, text) => {
+                if let Some(cb) = self.clipboard.as_mut() {
+                    let _ = cb.set_text(text);
+                }
+            }
+            TermEvent::ClipboardLoad(_, format) => {
+                let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok()).unwrap_or_default();
+                self.sessions[index].write(format(&text).into_bytes());
+            }
+            TermEvent::ColorRequest(i, format) => {
+                let rgb = {
+                    let term = self.sessions[index].term.lock();
+                    self.palette.rgb(i, term.colors())
+                };
+                self.sessions[index].write(format(rgb).into_bytes());
+            }
+            TermEvent::TextAreaSizeRequest(format) => {
+                let ws = session::window_size(self.grid_size(), self.fonts.cell_w, self.fonts.cell_h);
+                self.sessions[index].write(format(ws).into_bytes());
+            }
+            TermEvent::ChildExit(_) | TermEvent::Exit => self.close_tab(index, el),
+            _ => {}
+        }
+    }
+
+    // ---------- Teclado ----------
+
+    fn on_key(&mut self, event: winit::event::KeyEvent, el: &ActiveEventLoop) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        let (ctrl, shift, alt) = (self.mods.control_key(), self.mods.shift_key(), self.mods.alt_key());
+        let ch = match &event.logical_key {
+            Key::Character(s) => s.chars().next().map(|c| c.to_ascii_lowercase()),
+            _ => None,
+        };
+
+        // Atajos propios de la aplicación.
+        if ctrl && shift && !alt {
+            match (ch, &event.logical_key) {
+                (Some('t'), _) => return self.new_tab(false),
+                (Some('k'), _) => return self.new_tab(true),
+                (Some('w'), _) => return self.close_tab(self.active, el),
+                (Some('c'), _) => return self.copy_selection(),
+                (Some('v'), _) => return self.paste(),
+                (_, Key::Named(NamedKey::Tab)) => return self.switch_tab(-1),
+                _ => {}
+            }
+        }
+        if ctrl && !shift && !alt {
+            match (ch, &event.logical_key) {
+                (_, Key::Named(NamedKey::Tab)) => return self.switch_tab(1),
+                (Some('+') | Some('='), _) => return self.set_font_px(self.font_px + 1.0),
+                (Some('-'), _) => return self.set_font_px(self.font_px - 1.0),
+                (Some('0'), _) => return self.set_font_px(FONT_PX),
+                _ => {}
+            }
+        }
+        if shift && !ctrl && !alt {
+            let scroll = match &event.logical_key {
+                Key::Named(NamedKey::PageUp) => Some(Scroll::PageUp),
+                Key::Named(NamedKey::PageDown) => Some(Scroll::PageDown),
+                Key::Named(NamedKey::Home) => Some(Scroll::Top),
+                Key::Named(NamedKey::End) => Some(Scroll::Bottom),
+                Key::Named(NamedKey::Insert) => return self.paste(),
+                _ => None,
+            };
+            if let Some(scroll) = scroll {
+                if let Some(s) = self.sessions.get(self.active) {
+                    let mut term = s.term.lock();
+                    if !term.mode().contains(TermMode::ALT_SCREEN) {
+                        term.scroll_display(scroll);
+                        drop(term);
+                        return self.request_redraw();
+                    }
+                }
+            }
+        }
+
+        // Todo lo demás va al programa que corre en la terminal.
+        let Some(s) = self.sessions.get(self.active) else { return };
+        let app_cursor = s.term.lock().mode().contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = input::key_to_bytes(&event, self.mods, app_cursor) {
+            {
+                let mut term = s.term.lock();
+                term.scroll_display(Scroll::Bottom);
+                term.selection = None;
+            }
+            s.write(bytes);
+        }
+    }
+
+    // ---------- Ratón ----------
+
+    /// Envía un evento de ratón al programa si lo pidió (modo ratón). Devuelve `true` si se envió.
+    fn mouse_report(&self, button: u8, pressed: bool, motion: bool) -> bool {
+        let Some(s) = self.sessions.get(self.active) else { return false };
+        let mode = *s.term.lock().mode();
+        if !mode.intersects(TermMode::MOUSE_MODE) || self.mods.shift_key() {
+            return false;
+        }
+        if motion && !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
+            return true;
+        }
+        let (col, row, _) = self.cell_at(self.mouse.0, self.mouse.1);
+        let mut b = button;
+        if self.mods.alt_key() {
+            b += 8;
+        }
+        if self.mods.control_key() {
+            b += 16;
+        }
+        if motion {
+            b += 32;
+        }
+        let bytes = if mode.contains(TermMode::SGR_MOUSE) {
+            format!("\x1b[<{b};{};{}{}", col + 1, row + 1, if pressed { 'M' } else { 'm' }).into_bytes()
+        } else {
+            let b = if pressed || button >= 64 { b } else { 3 };
+            let enc = |v: usize| (32 + v + 1).min(255) as u8;
+            vec![0x1b, b'[', b'M', 32 + b, enc(col), enc(row)]
+        };
+        s.write(bytes);
+        true
+    }
+
+    fn selection_point(&self) -> (Point, Side) {
+        let (col, row, side) = self.cell_at(self.mouse.0, self.mouse.1);
+        let offset = self.sessions[self.active].term.lock().grid().display_offset() as i32;
+        (Point::new(Line(row as i32 - offset), Column(col)), side)
+    }
+
+    fn on_mouse_button(&mut self, state: ElementState, button: MouseButton, el: &ActiveEventLoop) {
+        let pressed = state == ElementState::Pressed;
+        if self.sessions.is_empty() {
+            return;
+        }
+
+        // Clic en la barra de pestañas.
+        if pressed && self.mouse.1 < self.tab_bar().height as f64 {
+            match (self.hit_test(self.mouse.0, self.mouse.1), button) {
+                (Hit::Tab(i), MouseButton::Middle) | (Hit::Close(i), MouseButton::Left) => self.close_tab(i, el),
+                (Hit::Tab(i), MouseButton::Left) => {
+                    self.active = i;
+                    self.update_title();
+                    self.request_redraw();
+                }
+                (Hit::Plus, MouseButton::Left) => self.new_tab(false),
+                (Hit::Claude, MouseButton::Left) => self.new_tab(true),
+                _ => {}
+            }
+            return;
+        }
+
+        let code = match button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            _ => return,
+        };
+        if self.mouse_report(code, pressed, false) {
+            return;
+        }
+
+        match (button, pressed) {
+            (MouseButton::Left, true) => {
+                self.left_down = true;
+                // Detecta doble y triple clic.
+                let clicks = match self.last_click {
+                    Some((t, n)) if t.elapsed() < Duration::from_millis(400) => n % 3 + 1,
+                    _ => 1,
+                };
+                self.last_click = Some((Instant::now(), clicks));
+                let ty = match clicks {
+                    2 => SelectionType::Semantic,
+                    3 => SelectionType::Lines,
+                    _ => SelectionType::Simple,
+                };
+                let (point, side) = self.selection_point();
+                self.sessions[self.active].term.lock().selection = Some(Selection::new(ty, point, side));
+                self.request_redraw();
+            }
+            (MouseButton::Left, false) => self.left_down = false,
+            // Clic derecho: copia si hay selección, si no pega (como en Windows Terminal).
+            (MouseButton::Right, true) => {
+                let has_sel = {
+                    let term = self.sessions[self.active].term.lock();
+                    term.selection.as_ref().is_some_and(|s| !s.is_empty())
+                };
+                if has_sel {
+                    self.copy_selection();
+                    self.sessions[self.active].term.lock().selection = None;
+                    self.request_redraw();
+                } else {
+                    self.paste();
+                }
+            }
+            (MouseButton::Middle, true) => self.paste(),
+            _ => {}
+        }
+    }
+
+    fn on_mouse_move(&mut self, x: f64, y: f64) {
+        self.mouse = (x, y);
+        let hit = self.hit_test(x, y);
+        if hit != self.hover {
+            self.hover = hit;
+            self.request_redraw();
+        }
+        if self.sessions.is_empty() || y < self.tab_bar().height as f64 {
+            return;
+        }
+        if self.left_down {
+            if self.mouse_report(0, true, true) {
+                return;
+            }
+            let (point, side) = self.selection_point();
+            if let Some(sel) = self.sessions[self.active].term.lock().selection.as_mut() {
+                sel.update(point, side);
+            }
+            self.request_redraw();
+        }
+    }
+
+    fn on_wheel(&mut self, delta: MouseScrollDelta) {
+        let lines = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y as f64 * 3.0,
+            MouseScrollDelta::PixelDelta(p) => p.y / self.fonts.cell_h as f64,
+        };
+        self.scroll_acc += lines;
+        let steps = self.scroll_acc.trunc() as i32;
+        if steps == 0 {
+            return;
+        }
+        self.scroll_acc -= steps as f64;
+
+        let Some(s) = self.sessions.get(self.active) else { return };
+        let mode = *s.term.lock().mode();
+        let button = if steps > 0 { 64 } else { 65 };
+        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
+            for _ in 0..steps.abs() {
+                self.mouse_report(button, true, false);
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            // Programas a pantalla completa sin ratón: se simulan flechas.
+            let arrow: &[u8] = match (steps > 0, mode.contains(TermMode::APP_CURSOR)) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            s.write(arrow.repeat(steps.unsigned_abs() as usize));
+        } else {
+            s.term.lock().scroll_display(Scroll::Delta(steps));
+            self.request_redraw();
+        }
+    }
+
+    // ---------- Dibujo ----------
+
+    fn redraw(&mut self) {
+        let bar = self.tab_bar();
+        let pad = self.padding();
+        let titles: Vec<&str> = self.sessions.iter().map(|s| s.title.as_str()).collect();
+        let Some(gfx) = self.gfx.as_mut() else { return };
+        let size = gfx.window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        if gfx.surface.resize(w, h).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = gfx.surface.buffer_mut() else { return };
+        let mut frame = Frame { buf: &mut buffer, w: w.get() as usize, h: h.get() as usize };
+
+        if let Some(s) = self.sessions.get(self.active) {
+            let term = s.term.lock();
+            frame.clear(self.palette.index(NamedColor::Background as usize, term.colors()));
+            render::draw_terminal(&mut frame, &mut self.fonts, &self.palette, &term, pad, bar.height + pad, self.focused);
+        } else {
+            frame.clear(colors::DEFAULT_BG);
+        }
+        let hover_x = (self.hover != Hit::Nothing).then_some(self.mouse.0 as usize);
+        bar.draw(&mut frame, &mut self.fonts, &titles, self.active, hover_x);
+
+        let _ = buffer.present();
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(APP_NAME)
+            .with_inner_size(LogicalSize::new(960.0, 600.0))
+            .with_min_inner_size(LogicalSize::new(320.0, 200.0));
+        let window = Arc::new(el.create_window(attrs).expect("no se pudo crear la ventana"));
+        let context = softbuffer::Context::new(window.clone()).expect("softbuffer: contexto");
+        let surface = softbuffer::Surface::new(&context, window.clone()).expect("softbuffer: superficie");
+
+        self.scale = window.scale_factor();
+        self.fonts.set_size(self.font_px * self.scale as f32);
+        self.gfx = Some(Gfx { window, surface, _context: context });
+        self.new_tab(false);
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+        let UserEvent::Term(id, ev) = event;
+        self.on_term_event(id, ev, el);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::Resized(_) => self.resize_all(),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale = scale_factor;
+                self.set_font_px(self.font_px);
+            }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::KeyboardInput { event, .. } => self.on_key(event, el),
+            WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position.x, position.y),
+            WindowEvent::CursorLeft { .. } => {
+                if self.hover != Hit::Nothing {
+                    self.hover = Hit::Nothing;
+                    self.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button, el),
+            WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                if let Some(s) = self.sessions.get(self.active) {
+                    let report = {
+                        let mut term = s.term.lock();
+                        term.is_focused = focused;
+                        term.mode().contains(TermMode::FOCUS_IN_OUT)
+                    };
+                    if report {
+                        s.write(if focused { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+                    }
+                }
+                self.request_redraw();
+            }
+            // Arrastrar un archivo a la ventana escribe su ruta (útil para pasar imágenes a Claude).
+            WindowEvent::DroppedFile(path) => {
+                let p = path.to_string_lossy();
+                let quoted = if p.contains(' ') { format!("\"{p}\" ") } else { format!("{p} ") };
+                self.paste_text(&quoted);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .expect("no se pudo crear el bucle de eventos");
+    let mut app = App::new(event_loop.create_proxy());
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("Error: {e}");
+    }
+}

@@ -1,0 +1,122 @@
+//! Una sesión = una pestaña: un proceso de shell en un PTY + su estado de terminal.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{self, Term};
+use alacritty_terminal::tty;
+use winit::event_loop::EventLoopProxy;
+
+/// Eventos que llegan desde los hilos de las terminales al hilo de la ventana.
+pub enum UserEvent {
+    Term(u64, Event),
+}
+
+/// Reenvía los eventos de la terminal al bucle de eventos de la ventana.
+#[derive(Clone)]
+pub struct Listener {
+    id: u64,
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        let _ = self.proxy.send_event(UserEvent::Term(self.id, event));
+    }
+}
+
+/// Tamaño de la terminal en celdas.
+#[derive(Clone, Copy)]
+pub struct TermSize {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Dimensions for TermSize {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+pub struct Session {
+    pub id: u64,
+    pub title: String,
+    pub term: Arc<FairMutex<Term<Listener>>>,
+    notifier: Notifier,
+}
+
+impl Session {
+    pub fn spawn(
+        id: u64,
+        proxy: EventLoopProxy<UserEvent>,
+        size: TermSize,
+        cell_w: usize,
+        cell_h: usize,
+    ) -> std::io::Result<Self> {
+        let listener = Listener { id, proxy };
+
+        let config = term::Config { scrolling_history: 5000, ..Default::default() };
+        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+
+        let mut env = HashMap::new();
+        env.insert("TERM".to_string(), "xterm-256color".to_string());
+        env.insert("COLORTERM".to_string(), "truecolor".to_string());
+        env.insert("TERM_PROGRAM".to_string(), "novaterm".to_string());
+
+        let options = tty::Options {
+            shell: None, // shell por defecto: $SHELL en Linux, PowerShell en Windows
+            working_directory: home_dir(),
+            drain_on_exit: false,
+            env,
+            ..Default::default()
+        };
+
+        let pty = tty::new(&options, window_size(size, cell_w, cell_h), id)?;
+        let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
+        let notifier = Notifier(event_loop.channel());
+        event_loop.spawn();
+
+        Ok(Session { id, title: "terminal".into(), term, notifier })
+    }
+
+    /// Envía bytes al proceso (teclado, pegar, respuestas a la terminal...).
+    pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        self.notifier.notify(bytes);
+    }
+
+    pub fn resize(&mut self, size: TermSize, cell_w: usize, cell_h: usize) {
+        self.notifier.on_resize(window_size(size, cell_w, cell_h));
+        self.term.lock().resize(size);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.notifier.0.send(Msg::Shutdown);
+    }
+}
+
+pub fn window_size(size: TermSize, cell_w: usize, cell_h: usize) -> WindowSize {
+    WindowSize {
+        num_lines: size.rows as u16,
+        num_cols: size.cols as u16,
+        cell_width: cell_w as u16,
+        cell_height: cell_h as u16,
+    }
+}
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).map(Into::into)
+}
