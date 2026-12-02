@@ -75,6 +75,21 @@ jobs:
           Compress-Archive -Path target/${{ matrix.target }}/release/novaterm.exe `
             -DestinationPath dist/novaterm-${{ matrix.name }}.zip
 
+      - name: Instalador .msi (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          wix build installer/novaterm.wxs -arch x64 -ext WixToolset.UI.wixext -culture es-ES `
+            -d Version=$version `
+            -d ExePath=target/${{ matrix.target }}/release/novaterm.exe `
+            -o dist/novaterm-${{ matrix.name }}.msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item dist/*.wixpdb -ErrorAction SilentlyContinue
+
       - uses: actions/upload-artifact@v7
         with:
           name: novaterm-${{ matrix.name }}
@@ -112,7 +127,8 @@ jobs:
           NOTES="NovaTerm $TAG — compilado desde ${GITHUB_SHA::7}.
 
           - **Linux:** descarga \`novaterm-linux-x86_64.tar.gz\`, descomprime y ejecuta \`./novaterm\`.
-          - **Windows:** descarga \`novaterm-windows-x86_64.zip\`, descomprime y ejecuta \`novaterm.exe\`."
+          - **Windows (instalador):** descarga \`novaterm-windows-x86_64.msi\` y ejecútalo. Permite crear un acceso directo en el escritorio y abrir NovaTerm al iniciar Windows.
+          - **Windows (portable):** descarga \`novaterm-windows-x86_64.zip\`, descomprime y ejecuta \`novaterm.exe\`."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes "$NOTES"

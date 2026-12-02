@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Instalador .msi de NovaTerm para Windows (WiX Toolset v5).
+
+  Lo compila GitHub Actions (.github/workflows/release.yml). A mano, en Windows:
+    dotnet tool install --global wix --version 5.0.2
+    wix extension add -g WixToolset.UI.wixext/5.0.2
+    wix build installer/novaterm.wxs -arch x64 -ext WixToolset.UI.wixext -culture es-ES ^
+      -d Version=0.2.1 -d ExePath=target/release/novaterm.exe -o novaterm.msi
+
+  Durante la instalación se muestran dos opciones (las dos marcadas por defecto):
+    - DESKTOPSHORTCUT: acceso directo en el escritorio.
+    - STARTUPSHORTCUT: abrir NovaTerm al iniciar Windows (acceso directo en la carpeta Inicio).
+  En una instalación silenciosa se pueden desactivar con, por ejemplo:
+    msiexec /i novaterm.msi /qn DESKTOPSHORTCUT="" STARTUPSHORTCUT=""
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="NovaTerm"
+           Manufacturer="Novatech"
+           Version="$(var.Version)"
+           UpgradeCode="69889F4D-CBE4-491D-A59F-40027D8510AA"
+           Language="3082"
+           Codepage="1252"
+           Scope="perMachine">
+
+    <!-- Instalar una versión nueva (o la misma) reemplaza la anterior. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="Ya hay instalada una versión más nueva de [ProductName]." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="NovaTermIcon" SourceFile="assets/icon/icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="NovaTermIcon" />
+
+    <!-- Opciones del instalador (marcadas por defecto). -->
+    <Property Id="DESKTOPSHORTCUT" Value="1" />
+    <Property Id="STARTUPSHORTCUT" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="NovaTerm" />
+    </StandardDirectory>
+
+    <!-- Programa -->
+    <Component Id="MainExe" Directory="INSTALLFOLDER">
+      <File Id="NovaTermExe" Source="$(var.ExePath)" Name="novaterm.exe" KeyPath="yes" />
+    </Component>
+
+    <!-- Menú Inicio (siempre) -->
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+      <Shortcut Id="StartMenuShortcut" Name="NovaTerm" Description="Terminal NovaTerm"
+                Target="[#NovaTermExe]" WorkingDirectory="INSTALLFOLDER" Icon="NovaTermIcon" />
+      <RegistryValue Root="HKLM" Key="Software\Novatech\NovaTerm" Name="StartMenuShortcut"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Escritorio (opcional) -->
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Condition="DESKTOPSHORTCUT">
+      <Shortcut Id="DesktopShortcut" Name="NovaTerm" Description="Terminal NovaTerm"
+                Target="[#NovaTermExe]" WorkingDirectory="INSTALLFOLDER" Icon="NovaTermIcon" />
+      <RegistryValue Root="HKLM" Key="Software\Novatech\NovaTerm" Name="DesktopShortcut"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Abrir al iniciar Windows (opcional): acceso directo en la carpeta Inicio de todos los usuarios -->
+    <Component Id="StartupShortcut" Directory="StartupFolder" Condition="STARTUPSHORTCUT">
+      <Shortcut Id="StartupShortcut" Name="NovaTerm" Description="Abrir NovaTerm al iniciar Windows"
+                Target="[#NovaTermExe]" WorkingDirectory="INSTALLFOLDER" Icon="NovaTermIcon" />
+      <RegistryValue Root="HKLM" Key="Software\Novatech\NovaTerm" Name="StartupShortcut"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="NovaTerm" Level="1">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="StartupShortcut" />
+    </Feature>
+
+    <UIRef Id="NovaTermUI" />
+  </Package>
+
+  <Fragment>
+    <!--
+      Interfaz: Bienvenida → Opciones (las dos casillas) → Listo para instalar → Progreso → Fin.
+      Basada en WixUI_InstallDir, sin licencia ni selección de carpeta.
+    -->
+    <UI Id="NovaTermUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+      <Property Id="ARPNOMODIFY" Value="1" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="!(loc.WelcomeDlg_Title)">
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}Opciones de instalación" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="Elige cómo quieres usar [ProductName]." />
+
+        <Control Id="DesktopCheckBox" Type="CheckBox" X="20" Y="70" Width="330" Height="17"
+                 Property="DESKTOPSHORTCUT" CheckBoxValue="1"
+                 Text="Crear un acceso directo en el escritorio" />
+        <Control Id="StartupCheckBox" Type="CheckBox" X="20" Y="95" Width="330" Height="17"
+                 Property="STARTUPSHORTCUT" CheckBoxValue="1"
+                 Text="Abrir [ProductName] al iniciar Windows" />
+        <Control Id="StartupHint" Type="Text" X="37" Y="113" Width="310" Height="30" NoPrefix="yes"
+                 Text="Al encender la computadora e iniciar sesión se abrirá una terminal automáticamente." />
+      </Dialog>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

@@ -14,6 +14,15 @@ Los binarios para Linux y Windows están en [Releases](https://github.com/NovaTe
 Se compilan solos con GitHub Actions en cada push a `main`; para publicar una versión nueva, sube
 `version` en `Cargo.toml`.
 
+En Windows lo más cómodo es el instalador `novaterm-windows-x86_64.msi`: instala NovaTerm en
+`Archivos de programa`, lo agrega al menú Inicio y ofrece dos opciones (marcadas por defecto):
+
+- **Crear un acceso directo en el escritorio.**
+- **Abrir NovaTerm al iniciar Windows**: al encender la computadora e iniciar sesión se abre una terminal.
+
+Se desinstala desde *Configuración → Aplicaciones*. El instalador se genera con WiX a partir de
+`installer/novaterm.wxs`.
+
 ## Compilar
 
 ```bash
