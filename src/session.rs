@@ -15,6 +15,8 @@ use winit::event_loop::EventLoopProxy;
 /// Eventos que llegan desde los hilos de las terminales al hilo de la ventana.
 pub enum UserEvent {
     Term(u64, Event),
+    /// Novedades del buscador de actualizaciones.
+    Update(crate::update::Msg),
 }
 
 /// Reenvía los eventos de la terminal al bucle de eventos de la ventana.

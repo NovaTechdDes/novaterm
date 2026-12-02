@@ -23,6 +23,19 @@ En Windows lo más cómodo es el instalador `novaterm-windows-x86_64.msi`: insta
 Se desinstala desde *Configuración → Aplicaciones*. El instalador se genera con WiX a partir de
 `installer/novaterm.wxs`.
 
+## Actualizaciones
+
+NovaTerm revisa los [Releases](https://github.com/NovaTechdDes/novaterm/releases) al abrirse y luego
+cada 6 horas. Si hay una versión mayor que la suya, aparece el botón **↑ Actualizar a vX.Y.Z** en la
+barra de pestañas. Al apretarlo:
+
+- **Windows (instalado con el .msi):** descarga el `.msi` nuevo, lo ejecuta (pide permiso de
+  administrador y respeta las opciones de accesos directos elegidas al instalar) y vuelve a abrir NovaTerm.
+- **Windows portable y Linux:** descarga el `.zip` / `.tar.gz`, reemplaza el ejecutable y reinicia.
+
+Solo se considera versión nueva si cambió `version` en `Cargo.toml`. Usa `curl` y `tar`, que ya vienen
+con Windows 10 y con Linux. Para desactivarlo, define la variable de entorno `NOVATERM_NO_UPDATE=1`.
+
 ## Compilar
 
 ```bash
@@ -62,5 +75,6 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 | `src/input.rs` | Convierte las teclas en las secuencias que esperan los programas de terminal |
 | `src/font.rs` | Fuente incluida, fuentes de respaldo bajo demanda y caché de letras |
 | `src/colors.rs` | El tema oscuro y la paleta de 256 colores |
+| `src/update.rs` | Busca versiones nuevas en GitHub Releases y actualiza con un clic |
 
 La fuente incluida es DejaVu Sans Mono (ver `assets/fonts/LICENSE-DejaVu.txt`).

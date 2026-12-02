@@ -12,6 +12,7 @@ mod font;
 mod input;
 mod render;
 mod session;
+mod update;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -53,6 +54,7 @@ enum Hit {
     Close(usize),
     Plus,
     Claude,
+    Update,
     Nothing,
 }
 
@@ -81,6 +83,7 @@ struct App {
     focused: bool,
     scroll_acc: f64,
     clipboard: Option<arboard::Clipboard>,
+    update: update::Status,
 }
 
 impl App {
@@ -103,6 +106,7 @@ impl App {
             focused: true,
             scroll_acc: 0.0,
             clipboard: arboard::Clipboard::new().ok(),
+            update: update::Status::Idle,
         }
     }
 
@@ -120,7 +124,7 @@ impl App {
     }
 
     fn tab_bar(&self) -> TabBar {
-        TabBar::layout(self.sessions.len(), self.window_px().0, &self.fonts)
+        TabBar::layout(self.sessions.len(), self.window_px().0, &self.fonts, self.update.label().as_deref())
     }
 
     fn grid_size(&self) -> TermSize {
@@ -160,6 +164,8 @@ impl App {
         }
         if inside(bar.plus) {
             Hit::Plus
+        } else if bar.update.is_some_and(inside) {
+            Hit::Update
         } else if inside(bar.claude) {
             Hit::Claude
         } else {
@@ -316,6 +322,34 @@ impl App {
         }
     }
 
+    // ---------- Actualizaciones ----------
+
+    fn on_update(&mut self, msg: update::Msg, el: &ActiveEventLoop) {
+        match msg {
+            update::Msg::Available(tag) => {
+                if self.update == update::Status::Idle {
+                    self.update = update::Status::Available(tag);
+                }
+            }
+            update::Msg::Failed(tag, err) => {
+                eprintln!("No se pudo actualizar: {err}");
+                self.update = update::Status::Failed(tag);
+            }
+            // La versión nueva ya se está abriendo.
+            update::Msg::Restart => return el.exit(),
+        }
+        self.request_redraw();
+    }
+
+    fn start_update(&mut self) {
+        if let update::Status::Available(tag) | update::Status::Failed(tag) = &self.update {
+            let tag = tag.clone();
+            self.update = update::Status::Installing(tag.clone());
+            update::start_install(tag, self.proxy.clone());
+            self.request_redraw();
+        }
+    }
+
     // ---------- Teclado ----------
 
     fn on_key(&mut self, event: winit::event::KeyEvent, el: &ActiveEventLoop) {
@@ -440,6 +474,7 @@ impl App {
                 }
                 (Hit::Plus, MouseButton::Left) => self.new_tab(false),
                 (Hit::Claude, MouseButton::Left) => self.new_tab(true),
+                (Hit::Update, MouseButton::Left) => self.start_update(),
                 _ => {}
             }
             return;
@@ -565,6 +600,7 @@ impl App {
         let bar = self.tab_bar();
         let pad = self.padding();
         let titles: Vec<&str> = self.sessions.iter().map(|s| s.title.as_str()).collect();
+        let update_label = self.update.label();
         let Some(gfx) = self.gfx.as_mut() else { return };
         let size = gfx.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
@@ -582,7 +618,7 @@ impl App {
             frame.clear(colors::DEFAULT_BG);
         }
         let hover_x = (self.hover != Hit::Nothing).then_some(self.mouse.0 as usize);
-        bar.draw(&mut frame, &mut self.fonts, &titles, self.active, hover_x);
+        bar.draw(&mut frame, &mut self.fonts, &titles, self.active, hover_x, update_label.as_deref());
 
         let _ = buffer.present();
     }
@@ -618,8 +654,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
-        let UserEvent::Term(id, ev) = event;
-        self.on_term_event(id, ev, el);
+        match event {
+            UserEvent::Term(id, ev) => self.on_term_event(id, ev, el),
+            UserEvent::Update(msg) => self.on_update(msg, el),
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -671,6 +709,8 @@ fn main() {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .expect("no se pudo crear el bucle de eventos");
+    update::cleanup();
+    update::start_checker(event_loop.create_proxy());
     let mut app = App::new(event_loop.create_proxy());
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Error: {e}");
