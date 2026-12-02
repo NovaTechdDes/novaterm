@@ -486,7 +486,9 @@ impl App {
             MouseButton::Right => 2,
             _ => return,
         };
-        if self.mouse_report(code, pressed, false) {
+        // El botón izquierdo siempre selecciona texto (no se envía al programa aunque
+        // tenga el modo ratón activo), así no hace falta mantener Mayús.
+        if button != MouseButton::Left && self.mouse_report(code, pressed, false) {
             return;
         }
 
@@ -549,9 +551,6 @@ impl App {
             return;
         }
         if self.left_down {
-            if self.mouse_report(0, true, true) {
-                return;
-            }
             let (point, side) = self.selection_point();
             if let Some(sel) = self.sessions[self.active].term.lock().selection.as_mut() {
                 sel.update(point, side);
