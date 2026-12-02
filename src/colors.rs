@@ -5,34 +5,34 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
 /// Colores de la interfaz (fuera de la terminal).
 pub const UI_BG: u32 = 0x161821;
-pub const UI_TAB_ACTIVE: u32 = 0x1e2030;
+pub const UI_TAB_ACTIVE: u32 = 0x1a1c2a;
 pub const UI_TAB_HOVER: u32 = 0x24273a;
 pub const UI_TEXT: u32 = 0xc8d3f5;
 pub const UI_TEXT_DIM: u32 = 0x7a88cf;
 pub const UI_ACCENT: u32 = 0xd97757; // tono naranja, en honor a Claude
-pub const SELECTION_BG: u32 = 0x364a82;
+pub const SELECTION_BG: u32 = 0x3d5aa8;
 
-const FOREGROUND: u32 = 0xc8d3f5;
-const BACKGROUND: u32 = 0x1e2030;
-const CURSOR: u32 = 0xd97757;
+const FOREGROUND: u32 = 0xeef1ff;
+const BACKGROUND: u32 = 0x1a1c2a;
+const CURSOR: u32 = 0xff8a5c;
 
-/// 16 colores ANSI básicos.
+/// 16 colores ANSI básicos (tonos vivos para buen contraste sobre fondo oscuro).
 const ANSI: [u32; 16] = [
     0x1b1d2b, // negro
-    0xff757f, // rojo
-    0xc3e88d, // verde
-    0xffc777, // amarillo
-    0x82aaff, // azul
-    0xc099ff, // magenta
-    0x86e1fc, // cian
-    0xc8d3f5, // blanco
-    0x636da6, // negro brillante
-    0xff8d94, // rojo brillante
-    0xc7fb6d, // verde brillante
-    0xffd8ab, // amarillo brillante
-    0x9ab8ff, // azul brillante
-    0xcaabff, // magenta brillante
-    0xb2ebff, // cian brillante
+    0xff6b78, // rojo
+    0xb5f06a, // verde
+    0xffd166, // amarillo
+    0x6fa8ff, // azul
+    0xc98bff, // magenta
+    0x5ee0ff, // cian
+    0xe4e9ff, // blanco
+    0x8a94c8, // negro brillante (gris de comentarios / texto secundario)
+    0xff8f99, // rojo brillante
+    0xcbff7a, // verde brillante
+    0xffe08a, // amarillo brillante
+    0x94c0ff, // azul brillante
+    0xdaa8ff, // magenta brillante
+    0x9cefff, // cian brillante
     0xffffff, // blanco brillante
 ];
 
@@ -99,9 +99,9 @@ pub fn rgb_u32(rgb: Rgb) -> u32 {
     ((rgb.r as u32) << 16) | ((rgb.g as u32) << 8) | rgb.b as u32
 }
 
-/// Atenúa un color (≈ 66 %).
+/// Atenúa un color (≈ 75 %, suave para que el texto atenuado siga siendo legible).
 pub fn dim(c: u32) -> u32 {
-    let f = |v: u32| (v * 2 / 3) & 0xff;
+    let f = |v: u32| (v * 3 / 4) & 0xff;
     (f(c >> 16) << 16) | (f((c >> 8) & 0xff) << 8) | f(c & 0xff)
 }
 

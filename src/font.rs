@@ -12,6 +12,9 @@ use ab_glyph::{Font, FontArc, FontVec, GlyphId, PxScale, ScaleFont, point};
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/DejaVuSansMono.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf");
 
+/// Exponente aplicado a la cobertura de cada píxel (< 1 = trazos más gruesos y vivos).
+const TEXT_GAMMA: f32 = 0.7;
+
 /// Fuentes de respaldo que se buscan en el sistema (si existen).
 #[cfg(windows)]
 const FALLBACK_PATHS: &[&str] = &[
@@ -149,7 +152,9 @@ impl Fonts {
         outlined.draw(|x, y, coverage| {
             let i = y as usize * width + x as usize;
             if i < bitmap.len() {
-                bitmap[i] = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+                // Curva de contraste: engrosa los trazos finos del antialiasing para
+                // que el texto se vea más nítido y brillante sobre fondo oscuro.
+                bitmap[i] = (coverage.clamp(0.0, 1.0).powf(TEXT_GAMMA) * 255.0).round() as u8;
             }
         });
         Glyph { left: bounds.min.x as i32, top: bounds.min.y as i32, width, height, bitmap }

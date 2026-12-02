@@ -473,7 +473,17 @@ impl App {
                 self.sessions[self.active].term.lock().selection = Some(Selection::new(ty, point, side));
                 self.request_redraw();
             }
-            (MouseButton::Left, false) => self.left_down = false,
+            // Al soltar: si quedó texto seleccionado, se copia automáticamente.
+            (MouseButton::Left, false) => {
+                self.left_down = false;
+                let has_sel = {
+                    let term = self.sessions[self.active].term.lock();
+                    term.selection.as_ref().is_some_and(|s| !s.is_empty())
+                };
+                if has_sel {
+                    self.copy_selection();
+                }
+            }
             // Clic derecho: copia si hay selección, si no pega (como en Windows Terminal).
             (MouseButton::Right, true) => {
                 let has_sel = {
