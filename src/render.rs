@@ -6,6 +6,7 @@ use alacritty_terminal::vte::ansi::CursorShape;
 
 use crate::colors::{self, Palette};
 use crate::font::Fonts;
+use crate::links::Link;
 
 pub struct Frame<'a> {
     pub buf: &'a mut [u32],
@@ -85,6 +86,7 @@ pub fn draw_terminal<L: alacritty_terminal::event::EventListener>(
     x0: usize,
     y0: usize,
     focused: bool,
+    hover_link: Option<&Link>,
 ) {
     let (cw, ch) = (fonts.cell_w, fonts.cell_h);
     let content = term.renderable_content();
@@ -121,6 +123,11 @@ pub fn draw_terminal<L: alacritty_terminal::event::EventListener>(
         if cell.flags.contains(Flags::HIDDEN) {
             fg = bg;
         }
+        let is_link = hover_link.is_some_and(|l| l.cells.contains(&point));
+        if is_link {
+            fg = colors::LINK_FG;
+            bg = colors::LINK_BG;
+        }
         if selection.is_some_and(|s| s.contains(point)) {
             bg = colors::SELECTION_BG;
         }
@@ -141,7 +148,7 @@ pub fn draw_terminal<L: alacritty_terminal::event::EventListener>(
         if cell.c != ' ' && cell.c != '\t' {
             frame.draw_char(fonts, cell.c, cell.flags.contains(Flags::BOLD), x, y, fg);
         }
-        if cell.flags.intersects(Flags::ALL_UNDERLINES) {
+        if is_link || cell.flags.intersects(Flags::ALL_UNDERLINES) {
             frame.fill_rect(x, y + fonts.baseline + line_h, width, line_h, fg);
         }
         if cell.flags.contains(Flags::STRIKEOUT) {

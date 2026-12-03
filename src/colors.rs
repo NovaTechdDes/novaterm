@@ -12,6 +12,9 @@ pub const UI_TEXT_DIM: u32 = 0x7a88cf;
 pub const UI_ACCENT: u32 = 0xd97757; // tono naranja, en honor a Claude
 pub const UI_ACCENT_HOVER: u32 = 0xe8956f;
 pub const SELECTION_BG: u32 = 0x3d5aa8;
+/// Enlace bajo el ratón.
+pub const LINK_FG: u32 = 0x94c0ff;
+pub const LINK_BG: u32 = 0x2b3a63;
 
 const FOREGROUND: u32 = 0xeef1ff;
 const BACKGROUND: u32 = 0x1a1c2a;

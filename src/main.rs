@@ -11,6 +11,7 @@ mod colors;
 mod cwd;
 mod font;
 mod input;
+mod links;
 mod paste;
 mod render;
 mod session;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
@@ -31,10 +32,11 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{CursorIcon, Icon, Window, WindowId};
 
 use crate::colors::Palette;
 use crate::font::Fonts;
+use crate::links::Link;
 use crate::render::{Frame, TabBar};
 use crate::session::{Session, TermSize, UserEvent};
 
@@ -80,8 +82,13 @@ struct App {
     mods: ModifiersState,
     mouse: (f64, f64),
     left_down: bool,
+    /// Posición de la pestaña que se está arrastrando.
+    drag_tab: Option<usize>,
     last_click: Option<(Instant, u8)>,
     hover: Hit,
+    mouse_inside: bool,
+    /// Enlace bajo el ratón (se resalta).
+    hover_link: Option<Link>,
     focused: bool,
     scroll_acc: f64,
     clipboard: Option<arboard::Clipboard>,
@@ -103,8 +110,11 @@ impl App {
             mods: ModifiersState::empty(),
             mouse: (0.0, 0.0),
             left_down: false,
+            drag_tab: None,
             last_click: None,
             hover: Hit::Nothing,
+            mouse_inside: false,
+            hover_link: None,
             focused: true,
             scroll_acc: 0.0,
             clipboard: arboard::Clipboard::new().ok(),
@@ -217,6 +227,8 @@ impl App {
             return;
         }
         self.sessions.remove(index);
+        // Las posiciones cambiaron: se cancela el arrastre en curso.
+        self.drag_tab = None;
         if self.sessions.is_empty() {
             el.exit();
             return;
@@ -235,6 +247,30 @@ impl App {
             self.update_title();
             self.request_redraw();
         }
+    }
+
+    /// Mueve una pestaña de la posición `from` a la posición `to`.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        let n = self.sessions.len();
+        if from == to || from >= n || to >= n {
+            return;
+        }
+        // Se recuerda qué pestaña estaba activa, porque su posición puede cambiar.
+        let active_id = self.sessions[self.active].id;
+        let session = self.sessions.remove(from);
+        self.sessions.insert(to, session);
+        if let Some(i) = self.sessions.iter().position(|s| s.id == active_id) {
+            self.active = i;
+        }
+        self.request_redraw();
+    }
+
+    /// Posición de pestaña que corresponde a la coordenada `x` (todas miden lo mismo).
+    fn tab_slot_at(&self, x: f64) -> usize {
+        let bar = self.tab_bar();
+        let tab_w = bar.tabs.first().map_or(1, |&(_, w)| w.max(1));
+        // Un `x` negativo (ratón fuera de la ventana) se convierte en 0.
+        (x as usize / tab_w).min(bar.tabs.len().saturating_sub(1))
     }
 
     fn resize_all(&mut self) {
@@ -488,9 +524,52 @@ impl App {
         (Point::new(Line(row as i32 - offset), Column(col)), side)
     }
 
+    fn link_under_mouse(&self) -> Option<Link> {
+        // Mientras se arrastra (texto o una pestaña) no se resaltan enlaces.
+        if !self.mouse_inside || self.left_down || self.drag_tab.is_some() {
+            return None;
+        }
+        let s = self.sessions.get(self.active)?;
+        let (x, y) = self.mouse;
+        let (pad, top) = (self.padding(), self.tab_bar().height + self.padding());
+        let size = self.grid_size();
+        let right = (pad + size.cols * self.fonts.cell_w) as f64;
+        let bottom = (top + size.rows * self.fonts.cell_h) as f64;
+        // `cell_at` ajusta a la celda más cercana; aquí los márgenes no cuentan.
+        if x < pad as f64 || x >= right || y < top as f64 || y >= bottom {
+            return None;
+        }
+        let (col, row, _) = self.cell_at(x, y);
+        let term = s.term.lock();
+        // La ventana puede haber cambiado de tamaño antes que la terminal.
+        if col >= term.columns() || row >= term.screen_lines() {
+            return None;
+        }
+        let offset = term.grid().display_offset() as i32;
+        links::link_at(&term, Point::new(Line(row as i32 - offset), Column(col)))
+    }
+
+    /// Actualiza el enlace resaltado y el cursor. Devuelve `true` si cambió el enlace.
+    fn refresh_link(&mut self) -> bool {
+        let link = self.link_under_mouse();
+        let changed = link != self.hover_link;
+        self.hover_link = link;
+        if let Some(g) = &self.gfx {
+            // La mano avisa que el clic va a abrir el enlace.
+            let hand = self.hover_link.is_some() && self.mods.control_key();
+            g.window.set_cursor(if hand { CursorIcon::Pointer } else { CursorIcon::Default });
+        }
+        changed
+    }
+
     fn on_mouse_button(&mut self, state: ElementState, button: MouseButton, el: &ActiveEventLoop) {
         let pressed = state == ElementState::Pressed;
         if self.sessions.is_empty() {
+            return;
+        }
+
+        // Al soltar una pestaña arrastrada, el clic no llega a la terminal.
+        if !pressed && button == MouseButton::Left && self.drag_tab.take().is_some() {
             return;
         }
 
@@ -500,6 +579,7 @@ impl App {
                 (Hit::Tab(i), MouseButton::Middle) | (Hit::Close(i), MouseButton::Left) => self.close_tab(i, el),
                 (Hit::Tab(i), MouseButton::Left) => {
                     self.active = i;
+                    self.drag_tab = Some(i);
                     self.update_title();
                     self.request_redraw();
                 }
@@ -523,6 +603,14 @@ impl App {
             return;
         }
 
+        // Ctrl + clic abre el enlace en el navegador.
+        if pressed && button == MouseButton::Left && self.mods.control_key() {
+            if let Some(link) = self.link_under_mouse() {
+                links::open(&link.url);
+                return;
+            }
+        }
+
         match (button, pressed) {
             (MouseButton::Left, true) => {
                 self.left_down = true;
@@ -543,7 +631,10 @@ impl App {
             }
             // Al soltar: si quedó texto seleccionado, se copia automáticamente.
             (MouseButton::Left, false) => {
-                self.left_down = false;
+                // Si el clic no empezó una selección (abrió un enlace), no hay nada que copiar.
+                if !std::mem::take(&mut self.left_down) {
+                    return;
+                }
                 let has_sel = {
                     let term = self.sessions[self.active].term.lock();
                     term.selection.as_ref().is_some_and(|s| !s.is_empty())
@@ -575,10 +666,23 @@ impl App {
 
     fn on_mouse_move(&mut self, x: f64, y: f64) {
         self.mouse = (x, y);
+        self.mouse_inside = true;
+        if self.refresh_link() {
+            self.request_redraw();
+        }
         let hit = self.hit_test(x, y);
         if hit != self.hover {
             self.hover = hit;
             self.request_redraw();
+        }
+        // Arrastre de una pestaña: ocupa el lugar que está bajo el ratón.
+        if let Some(from) = self.drag_tab {
+            let to = self.tab_slot_at(x);
+            if from != to {
+                self.move_tab(from, to);
+                self.drag_tab = Some(to);
+            }
+            return;
         }
         if self.sessions.is_empty() || y < self.tab_bar().height as f64 {
             return;
@@ -629,6 +733,8 @@ impl App {
     // ---------- Dibujo ----------
 
     fn redraw(&mut self) {
+        // El texto bajo el ratón puede haber cambiado sin que el ratón se mueva.
+        self.refresh_link();
         let bar = self.tab_bar();
         let pad = self.padding();
         let titles: Vec<&str> = self.sessions.iter().map(|s| s.title.as_str()).collect();
@@ -645,7 +751,7 @@ impl App {
         if let Some(s) = self.sessions.get(self.active) {
             let term = s.term.lock();
             frame.clear(self.palette.index(NamedColor::Background as usize, term.colors()));
-            render::draw_terminal(&mut frame, &mut self.fonts, &self.palette, &term, pad, bar.height + pad, self.focused);
+            render::draw_terminal(&mut frame, &mut self.fonts, &self.palette, &term, pad, bar.height + pad, self.focused, self.hover_link.as_ref());
         } else {
             frame.clear(colors::DEFAULT_BG);
         }
@@ -701,10 +807,17 @@ impl ApplicationHandler<UserEvent> for App {
                 self.scale = scale_factor;
                 self.set_font_px(self.font_px);
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                self.refresh_link();
+            }
             WindowEvent::KeyboardInput { event, .. } => self.on_key(event, el),
             WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position.x, position.y),
             WindowEvent::CursorLeft { .. } => {
+                self.mouse_inside = false;
+                if self.refresh_link() {
+                    self.request_redraw();
+                }
                 if self.hover != Hit::Nothing {
                     self.hover = Hit::Nothing;
                     self.request_redraw();
@@ -714,6 +827,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if !focused {
+                    // Si la ventana pierde el foco, puede no llegar el aviso de soltar.
+                    self.drag_tab = None;
+                }
                 if let Some(s) = self.sessions.get(self.active) {
                     let report = {
                         let mut term = s.term.lock();
