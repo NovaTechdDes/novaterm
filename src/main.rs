@@ -60,6 +60,7 @@ enum Hit {
     Close(usize),
     Plus,
     Claude,
+    Codex,
     Update,
     Nothing,
 }
@@ -105,6 +106,7 @@ struct Win {
     detach: Option<usize>,
     /// Ya no quedan pestañas: `App` cierra la ventana.
     closed: bool,
+    saved_selection: Option<(u64, Selection)>,
 }
 
 impl Win {
@@ -133,6 +135,7 @@ impl Win {
             update: update::Status::Idle,
             detach: None,
             closed: false,
+            saved_selection: None,
         }
     }
 
@@ -194,6 +197,8 @@ impl Win {
             Hit::Update
         } else if inside(bar.claude) {
             Hit::Claude
+        } else if inside(bar.codex) {
+            Hit::Codex
         } else {
             Hit::Nothing
         }
@@ -213,7 +218,7 @@ impl Win {
 
     // ---------- Pestañas ----------
 
-    fn new_tab(&mut self, with_claude: bool) {
+    fn new_tab(&mut self, app: Option<&'static str>) {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         // Se calcula el tamaño contando la pestaña nueva (la barra puede cambiar).
         let size = self.grid_size();
@@ -221,10 +226,10 @@ impl Win {
         let dir = self.sessions.get(self.active).and_then(Session::cwd);
         match Session::spawn(id, self.proxy.clone(), size, self.fonts.cell_w, self.fonts.cell_h, dir) {
             Ok(mut s) => {
-                if with_claude {
-                    s.title = "claude".into();
+                if let Some(app) = app {
+                    s.title = app.into();
                     // La shell lee esto en cuanto arranca.
-                    s.write(b"claude\r".to_vec());
+                    s.write(format!("{app}\r").into_bytes());
                 }
                 self.sessions.push(s);
                 self.active = self.sessions.len() - 1;
@@ -341,6 +346,28 @@ impl Win {
         }
     }
 
+    fn clear_saved_selection(&mut self, id: u64) {
+        if self.saved_selection.as_ref().is_some_and(|(saved_id, _)| *saved_id == id) {
+            self.saved_selection = None;
+        }
+    }
+
+    fn save_selection_on_focus_loss(&mut self) {
+        self.saved_selection = self.sessions.get(self.active).and_then(|s| {
+            s.term.lock().selection.clone().map(|selection| (s.id, selection))
+        });
+    }
+
+    fn restore_selection_on_focus_gain(&mut self) {
+        let Some((id, selection)) = self.saved_selection.take() else { return };
+        if let Some(session) = self.sessions.iter().find(|s| s.id == id) {
+            let mut term = session.term.lock();
+            if term.selection.is_none() {
+                term.selection = Some(selection);
+            }
+        }
+    }
+
     /// Pega lo que haya en el portapapeles: texto, archivos copiados (su ruta) o una
     /// imagen (se guarda como PNG y se pega su ruta). Devuelve `false` si no pegó nada.
     fn paste(&mut self) -> bool {
@@ -448,8 +475,9 @@ impl Win {
         // Atajos propios de la aplicación.
         if ctrl && shift && !alt {
             match (ch, &event.logical_key) {
-                (Some('t'), _) => return self.new_tab(false),
-                (Some('k'), _) => return self.new_tab(true),
+                (Some('t'), _) => return self.new_tab(None),
+                (Some('k'), _) => return self.new_tab(Some("claude")),
+                (Some('x'), _) => return self.new_tab(Some("codex")),
                 (Some('w'), _) => return self.close_tab(self.active),
                 (Some('c'), _) => return self.copy_selection(),
                 (Some('v'), _) => {
@@ -497,6 +525,7 @@ impl Win {
 
         // Todo lo demás va al programa que corre en la terminal.
         let Some(s) = self.sessions.get(self.active) else { return };
+        let id = s.id;
         let app_cursor = s.term.lock().mode().contains(TermMode::APP_CURSOR);
         if let Some(bytes) = input::key_to_bytes(&event, self.mods, app_cursor) {
             {
@@ -505,6 +534,7 @@ impl Win {
                 term.selection = None;
             }
             s.write(bytes);
+            self.clear_saved_selection(id);
         }
     }
 
@@ -621,8 +651,9 @@ impl Win {
                     self.update_title();
                     self.request_redraw();
                 }
-                (Hit::Plus, MouseButton::Left) => self.new_tab(false),
-                (Hit::Claude, MouseButton::Left) => self.new_tab(true),
+                (Hit::Plus, MouseButton::Left) => self.new_tab(None),
+                (Hit::Claude, MouseButton::Left) => self.new_tab(Some("claude")),
+                (Hit::Codex, MouseButton::Left) => self.new_tab(Some("codex")),
                 (Hit::Update, MouseButton::Left) => self.start_update(),
                 _ => {}
             }
@@ -671,7 +702,9 @@ impl Win {
                     Some(sel) if self.mods.shift_key() && clicks == 1 => sel.update(point, side),
                     _ => term.selection = Some(Selection::new(ty, point, side)),
                 }
+                let id = self.sessions[self.active].id;
                 drop(term);
+                self.clear_saved_selection(id);
                 self.request_redraw();
             }
             // Al soltar: si quedó texto seleccionado, se copia automáticamente.
@@ -698,6 +731,8 @@ impl Win {
                 if has_sel {
                     self.copy_selection();
                     self.sessions[self.active].term.lock().selection = None;
+                    let id = self.sessions[self.active].id;
+                    self.clear_saved_selection(id);
                     self.request_redraw();
                 } else {
                     self.paste();
@@ -817,9 +852,6 @@ impl Win {
         let selecting = (self.left_down || has_sel) && !mode.contains(TermMode::ALT_SCREEN);
         if selecting {
             s.term.lock().scroll_display(Scroll::Delta(steps));
-            if self.left_down {
-                self.extend_selection();
-            }
             self.request_redraw();
         } else if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
             for _ in 0..steps.abs() {
@@ -942,6 +974,11 @@ impl Win {
             WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
             WindowEvent::Focused(focused) => {
+                if focused {
+                    self.restore_selection_on_focus_gain();
+                } else {
+                    self.save_selection_on_focus_loss();
+                }
                 self.focused = focused;
                 if !focused {
                     // Si la ventana pierde el foco, puede no llegar el aviso de soltar.
@@ -1040,7 +1077,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let mut win = Win::new(self.proxy.clone());
         win.open(el, None, None).expect("no se pudo crear la ventana");
-        win.new_tab(false);
+        win.new_tab(None);
         self.windows.push(win);
     }
 

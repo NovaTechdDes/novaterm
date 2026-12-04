@@ -55,6 +55,7 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 |---|---|
 | `Ctrl+Shift+T` / botón `+` | Pestaña nueva en la misma carpeta que la activa |
 | `Ctrl+Shift+K` / botón `✻ claude` | Pestaña nueva que abre Claude Code en la misma carpeta que la activa |
+| `Ctrl+Shift+X` / botón `✦ codex` | Pestaña nueva que abre Codex en la misma carpeta que la activa |
 | `Ctrl+Shift+W` / `×` / clic central en la pestaña | Cerrar pestaña |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Pestaña siguiente / anterior |
 | Arrastrar una pestaña | Cambiarla de lugar |

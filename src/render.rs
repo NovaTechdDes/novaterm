@@ -182,28 +182,32 @@ pub struct TabBar {
     pub close_w: usize,
     pub plus: (usize, usize),
     pub claude: (usize, usize),
+    pub codex: (usize, usize),
     /// Botón "Actualizar" (solo si hay una versión nueva).
     pub update: Option<(usize, usize)>,
 }
 
 pub const CLAUDE_LABEL: &str = "✻ claude";
+pub const CODEX_LABEL: &str = "✦ codex";
 
 impl TabBar {
     pub fn layout(n: usize, width: usize, fonts: &Fonts, update_label: Option<&str>) -> Self {
         let pad = (fonts.cell_h / 3).max(3);
         let height = fonts.cell_h + 2 * pad;
         let claude_w = CLAUDE_LABEL.chars().count() * fonts.cell_w + 2 * pad;
+        let codex_w = CODEX_LABEL.chars().count() * fonts.cell_w + 2 * pad;
         let update_w = update_label.map_or(0, |l| l.chars().count() * fonts.cell_w + 2 * pad);
         let plus_w = fonts.cell_w + 2 * pad;
-        let available = width.saturating_sub(claude_w + update_w + plus_w + 2 * pad);
+        let available = width.saturating_sub(claude_w + codex_w + update_w + plus_w + 3 * pad);
         let max_tab = fonts.cell_w * 24;
         let tab_w = if n == 0 { 0 } else { (available / n).min(max_tab) };
 
         let tabs = (0..n).map(|i| (i * tab_w, tab_w)).collect();
         let plus = (n * tab_w, plus_w);
-        let claude = (width.saturating_sub(claude_w + pad / 2), claude_w);
+        let codex = (width.saturating_sub(codex_w + pad / 2), codex_w);
+        let claude = (codex.0.saturating_sub(claude_w + pad / 2), claude_w);
         let update = update_label.map(|_| (claude.0.saturating_sub(update_w + pad / 2), update_w));
-        TabBar { height, pad, tabs, close_w: fonts.cell_w + pad, plus, claude, update }
+        TabBar { height, pad, tabs, close_w: fonts.cell_w + pad, plus, claude, codex, update }
     }
 
     pub fn draw(
@@ -242,6 +246,12 @@ impl TabBar {
             frame.fill_rect(cx, 0, cw, h, colors::UI_TAB_HOVER);
         }
         frame.draw_text(fonts, CLAUDE_LABEL, cx + pad, pad, colors::UI_ACCENT, cw);
+
+        let (dx, dw) = self.codex;
+        if hover_x.is_some_and(|hx| hx >= dx && hx < dx + dw) {
+            frame.fill_rect(dx, 0, dw, h, colors::UI_TAB_HOVER);
+        }
+        frame.draw_text(fonts, CODEX_LABEL, dx + pad, pad, colors::UI_ACCENT, dw);
 
         if let (Some((ux, uw)), Some(label)) = (self.update, update_label) {
             let hovered = hover_x.is_some_and(|hx| hx >= ux && hx < ux + uw);
