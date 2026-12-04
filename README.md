@@ -63,6 +63,8 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 | `Ctrl+Shift+C` | Copiar |
 | Clic derecho | Copia si hay selección; si no, pega |
 | Doble / triple clic | Seleccionar palabra / línea |
+| Arrastrar la selección por encima o por debajo del texto / rueda mientras se selecciona | Seleccionar más allá de lo que se ve (la pantalla se desplaza) |
+| `Mayús` + clic | Extender la selección hasta ese punto |
 | `Ctrl` + clic en un enlace | Abrirlo en el navegador |
 | `Shift+Enter` | Salto de línea dentro de Claude Code |
 | `Shift+RePág` / `Shift+AvPág` / rueda del ratón | Recorrer el historial |

@@ -32,7 +32,7 @@ use alacritty_terminal::vte::ansi::NamedColor;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Icon, Window, WindowId};
 
@@ -96,6 +96,9 @@ struct Win {
     hover_link: Option<Link>,
     focused: bool,
     scroll_acc: f64,
+    /// Próximo paso del desplazamiento automático al arrastrar una selección
+    /// por encima o por debajo de la terminal.
+    autoscroll: Option<Instant>,
     clipboard: Option<arboard::Clipboard>,
     update: update::Status,
     /// Pestaña que se soltó fuera: `App` la pasa a una ventana nueva.
@@ -125,6 +128,7 @@ impl Win {
             hover_link: None,
             focused: true,
             scroll_acc: 0.0,
+            autoscroll: None,
             clipboard: arboard::Clipboard::new().ok(),
             update: update::Status::Idle,
             detach: None,
@@ -660,12 +664,20 @@ impl Win {
                     _ => SelectionType::Simple,
                 };
                 let (point, side) = self.selection_point();
-                self.sessions[self.active].term.lock().selection = Some(Selection::new(ty, point, side));
+                let mut term = self.sessions[self.active].term.lock();
+                // Mayús + clic extiende la selección que ya existe (sirve para
+                // seleccionar texto que no entra en pantalla).
+                match term.selection.as_mut() {
+                    Some(sel) if self.mods.shift_key() && clicks == 1 => sel.update(point, side),
+                    _ => term.selection = Some(Selection::new(ty, point, side)),
+                }
+                drop(term);
                 self.request_redraw();
             }
             // Al soltar: si quedó texto seleccionado, se copia automáticamente.
             (MouseButton::Left, false) => {
                 // Si el clic no empezó una selección (abrió un enlace), no hay nada que copiar.
+                self.autoscroll = None;
                 if !std::mem::take(&mut self.left_down) {
                     return;
                 }
@@ -721,16 +733,64 @@ impl Win {
             }
             return;
         }
-        if self.sessions.is_empty() || y < self.tab_bar().height as f64 {
+        // Al arrastrar una selección el ratón puede pasar sobre la barra de pestañas.
+        if self.sessions.is_empty() || (y < self.tab_bar().height as f64 && !self.left_down) {
             return;
         }
         if self.left_down {
-            let (point, side) = self.selection_point();
-            if let Some(sel) = self.sessions[self.active].term.lock().selection.as_mut() {
-                sel.update(point, side);
+            self.extend_selection();
+            // Fuera de la terminal (arriba o abajo) se desplaza sola.
+            if self.autoscroll_lines() != 0 {
+                self.autoscroll.get_or_insert_with(Instant::now);
+            } else {
+                self.autoscroll = None;
             }
-            self.request_redraw();
         }
+    }
+
+    /// Lleva el extremo de la selección hasta la celda bajo el ratón.
+    fn extend_selection(&mut self) {
+        let (point, side) = self.selection_point();
+        if let Some(sel) = self.sessions[self.active].term.lock().selection.as_mut() {
+            sel.update(point, side);
+        }
+        self.request_redraw();
+    }
+
+    /// Líneas a desplazar por paso al arrastrar fuera de la terminal:
+    /// positivo hacia arriba, negativo hacia abajo; más rápido cuanto más lejos.
+    fn autoscroll_lines(&self) -> i32 {
+        let y = self.mouse.1;
+        let top = (self.tab_bar().height + self.padding()) as f64;
+        let bottom = top + (self.grid_size().rows * self.fonts.cell_h) as f64;
+        let ch = self.fonts.cell_h as f64;
+        if y < top {
+            1 + ((top - y) / ch) as i32
+        } else if y >= bottom {
+            -(1 + ((y - bottom) / ch) as i32)
+        } else {
+            0
+        }
+    }
+
+    /// Paso del desplazamiento automático. Devuelve cuándo toca el siguiente.
+    fn tick_autoscroll(&mut self) -> Option<Instant> {
+        let due = self.autoscroll?;
+        if !self.left_down || self.sessions.is_empty() {
+            self.autoscroll = None;
+            return None;
+        }
+        if Instant::now() >= due {
+            let lines = self.autoscroll_lines();
+            if lines == 0 {
+                self.autoscroll = None;
+                return None;
+            }
+            self.sessions[self.active].term.lock().scroll_display(Scroll::Delta(lines.clamp(-10, 10)));
+            self.extend_selection();
+            self.autoscroll = Some(Instant::now() + Duration::from_millis(50));
+        }
+        self.autoscroll
     }
 
     fn on_wheel(&mut self, delta: MouseScrollDelta) {
@@ -746,9 +806,22 @@ impl Win {
         self.scroll_acc -= steps as f64;
 
         let Some(s) = self.sessions.get(self.active) else { return };
-        let mode = *s.term.lock().mode();
+        let (mode, has_sel) = {
+            let term = s.term.lock();
+            (*term.mode(), term.selection.as_ref().is_some_and(|s| !s.is_empty()))
+        };
         let button = if steps > 0 { 64 } else { 65 };
-        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
+        // Mientras se selecciona (o hay algo seleccionado) la rueda mueve el historial
+        // de la terminal: si se la pasara al programa, éste redibujaría la pantalla y
+        // la selección se perdería.
+        let selecting = (self.left_down || has_sel) && !mode.contains(TermMode::ALT_SCREEN);
+        if selecting {
+            s.term.lock().scroll_display(Scroll::Delta(steps));
+            if self.left_down {
+                self.extend_selection();
+            }
+            self.request_redraw();
+        } else if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
             for _ in 0..steps.abs() {
                 self.mouse_report(button, true, false);
             }
@@ -982,6 +1055,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Update(msg) => self.on_update(msg, el),
         }
         self.close_finished(el);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let next = self.windows.iter_mut().filter_map(|w| w.tick_autoscroll()).min();
+        el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

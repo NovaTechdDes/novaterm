@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "novaterm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ab_glyph",
  "alacritty_terminal",
