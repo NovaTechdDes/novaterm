@@ -4,6 +4,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::CursorShape;
 
+use crate::blocks;
 use crate::colors::{self, Palette};
 use crate::font::Fonts;
 use crate::links::Link;
@@ -145,7 +146,7 @@ pub fn draw_terminal<L: alacritty_terminal::event::EventListener>(
         if bg != default_bg {
             frame.fill_rect(x, y, width, ch, bg);
         }
-        if cell.c != ' ' && cell.c != '\t' {
+        if cell.c != ' ' && cell.c != '\t' && !blocks::draw(frame, cell.c, x, y, width, ch, fg, bg) {
             frame.draw_char(fonts, cell.c, cell.flags.contains(Flags::BOLD), x, y, fg);
         }
         if is_link || cell.flags.intersects(Flags::ALL_UNDERLINES) {

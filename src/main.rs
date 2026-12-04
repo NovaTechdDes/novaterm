@@ -7,6 +7,7 @@
 // En Windows (release) no abrir una consola extra junto a la ventana.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod blocks;
 mod colors;
 mod cwd;
 mod font;
@@ -19,6 +20,7 @@ mod update;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
@@ -28,7 +30,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::NamedColor;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -69,7 +71,11 @@ struct Gfx {
     _context: softbuffer::Context<Arc<Window>>,
 }
 
-struct App {
+/// Los números de pestaña no se repiten entre ventanas.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Una ventana con sus pestañas.
+struct Win {
     proxy: EventLoopProxy<UserEvent>,
     gfx: Option<Gfx>,
     fonts: Fonts,
@@ -78,7 +84,6 @@ struct App {
     scale: f64,
     sessions: Vec<Session>,
     active: usize,
-    next_id: u64,
     mods: ModifiersState,
     mouse: (f64, f64),
     left_down: bool,
@@ -93,11 +98,15 @@ struct App {
     scroll_acc: f64,
     clipboard: Option<arboard::Clipboard>,
     update: update::Status,
+    /// Pestaña que se soltó fuera: `App` la pasa a una ventana nueva.
+    detach: Option<usize>,
+    /// Ya no quedan pestañas: `App` cierra la ventana.
+    closed: bool,
 }
 
-impl App {
+impl Win {
     fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
-        App {
+        Win {
             proxy,
             gfx: None,
             fonts: Fonts::new(FONT_PX),
@@ -106,7 +115,6 @@ impl App {
             scale: 1.0,
             sessions: Vec::new(),
             active: 0,
-            next_id: 1,
             mods: ModifiersState::empty(),
             mouse: (0.0, 0.0),
             left_down: false,
@@ -119,6 +127,8 @@ impl App {
             scroll_acc: 0.0,
             clipboard: arboard::Clipboard::new().ok(),
             update: update::Status::Idle,
+            detach: None,
+            closed: false,
         }
     }
 
@@ -200,8 +210,7 @@ impl App {
     // ---------- Pestañas ----------
 
     fn new_tab(&mut self, with_claude: bool) {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         // Se calcula el tamaño contando la pestaña nueva (la barra puede cambiar).
         let size = self.grid_size();
         // La terminal nueva se abre en la carpeta de la pestaña activa.
@@ -222,7 +231,7 @@ impl App {
         self.request_redraw();
     }
 
-    fn close_tab(&mut self, index: usize, el: &ActiveEventLoop) {
+    fn close_tab(&mut self, index: usize) {
         if index >= self.sessions.len() {
             return;
         }
@@ -230,7 +239,7 @@ impl App {
         // Las posiciones cambiaron: se cancela el arrastre en curso.
         self.drag_tab = None;
         if self.sessions.is_empty() {
-            el.exit();
+            self.closed = true;
             return;
         }
         if self.active >= index && self.active > 0 {
@@ -271,6 +280,34 @@ impl App {
         let tab_w = bar.tabs.first().map_or(1, |&(_, w)| w.max(1));
         // Un `x` negativo (ratón fuera de la ventana) se convierte en 0.
         (x as usize / tab_w).min(bar.tabs.len().saturating_sub(1))
+    }
+
+    /// Si al soltar aquí la pestaña arrastrada hay que abrir una ventana nueva.
+    fn drop_detaches(&self) -> bool {
+        // Con una sola pestaña, la ventana nueva sería igual a esta.
+        let Some(g) = self.gfx.as_ref().filter(|_| self.sessions.len() > 1) else { return false };
+        let (x, y) = self.mouse;
+        let (w, h) = self.window_px();
+        let bar = self.tab_bar().height as f64;
+        // Un poco de margen, para no separarla por un movimiento sin querer.
+        let m = bar / 2.0;
+        if x < -m || y < -m || x > w as f64 + m || y > h as f64 + m {
+            return true;
+        }
+        // Maximizada no hay "afuera": alcanza con bajar la pestaña hasta el texto.
+        (g.window.is_maximized() || g.window.fullscreen().is_some()) && y > 3.0 * bar
+    }
+
+    /// Saca una pestaña de esta ventana sin cerrar su shell.
+    fn take_tab(&mut self, index: usize) -> Session {
+        let session = self.sessions.remove(index);
+        self.drag_tab = None;
+        if self.active >= index && self.active > 0 {
+            self.active -= 1;
+        }
+        self.update_title();
+        self.request_redraw();
+        session
     }
 
     fn resize_all(&mut self) {
@@ -336,7 +373,7 @@ impl App {
 
     // ---------- Eventos de la terminal ----------
 
-    fn on_term_event(&mut self, id: u64, event: TermEvent, el: &ActiveEventLoop) {
+    fn on_term_event(&mut self, id: u64, event: TermEvent) {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else { return };
         let is_active = index == self.active;
         match event {
@@ -376,29 +413,12 @@ impl App {
                 let ws = session::window_size(self.grid_size(), self.fonts.cell_w, self.fonts.cell_h);
                 self.sessions[index].write(format(ws).into_bytes());
             }
-            TermEvent::ChildExit(_) | TermEvent::Exit => self.close_tab(index, el),
+            TermEvent::ChildExit(_) | TermEvent::Exit => self.close_tab(index),
             _ => {}
         }
     }
 
     // ---------- Actualizaciones ----------
-
-    fn on_update(&mut self, msg: update::Msg, el: &ActiveEventLoop) {
-        match msg {
-            update::Msg::Available(tag) => {
-                if self.update == update::Status::Idle {
-                    self.update = update::Status::Available(tag);
-                }
-            }
-            update::Msg::Failed(tag, err) => {
-                eprintln!("No se pudo actualizar: {err}");
-                self.update = update::Status::Failed(tag);
-            }
-            // La versión nueva ya se está abriendo.
-            update::Msg::Restart => return el.exit(),
-        }
-        self.request_redraw();
-    }
 
     fn start_update(&mut self) {
         if let update::Status::Available(tag) | update::Status::Failed(tag) = &self.update {
@@ -411,7 +431,7 @@ impl App {
 
     // ---------- Teclado ----------
 
-    fn on_key(&mut self, event: winit::event::KeyEvent, el: &ActiveEventLoop) {
+    fn on_key(&mut self, event: winit::event::KeyEvent) {
         if event.state != ElementState::Pressed {
             return;
         }
@@ -426,7 +446,7 @@ impl App {
             match (ch, &event.logical_key) {
                 (Some('t'), _) => return self.new_tab(false),
                 (Some('k'), _) => return self.new_tab(true),
-                (Some('w'), _) => return self.close_tab(self.active, el),
+                (Some('w'), _) => return self.close_tab(self.active),
                 (Some('c'), _) => return self.copy_selection(),
                 (Some('v'), _) => {
                     self.paste();
@@ -557,26 +577,40 @@ impl App {
         if let Some(g) = &self.gfx {
             // La mano avisa que el clic va a abrir el enlace.
             let hand = self.hover_link.is_some() && self.mods.control_key();
-            g.window.set_cursor(if hand { CursorIcon::Pointer } else { CursorIcon::Default });
+            // La mano cerrada avisa que al soltar la pestaña se abre una ventana nueva.
+            let icon = if self.drag_tab.is_some() && self.drop_detaches() {
+                CursorIcon::Grabbing
+            } else if hand {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            };
+            g.window.set_cursor(icon);
         }
         changed
     }
 
-    fn on_mouse_button(&mut self, state: ElementState, button: MouseButton, el: &ActiveEventLoop) {
+    fn on_mouse_button(&mut self, state: ElementState, button: MouseButton) {
         let pressed = state == ElementState::Pressed;
         if self.sessions.is_empty() {
             return;
         }
 
         // Al soltar una pestaña arrastrada, el clic no llega a la terminal.
-        if !pressed && button == MouseButton::Left && self.drag_tab.take().is_some() {
-            return;
+        if !pressed && button == MouseButton::Left {
+            if let Some(i) = self.drag_tab.take() {
+                if self.drop_detaches() {
+                    self.detach = Some(i);
+                }
+                self.refresh_link();
+                return;
+            }
         }
 
         // Clic en la barra de pestañas.
         if pressed && self.mouse.1 < self.tab_bar().height as f64 {
             match (self.hit_test(self.mouse.0, self.mouse.1), button) {
-                (Hit::Tab(i), MouseButton::Middle) | (Hit::Close(i), MouseButton::Left) => self.close_tab(i, el),
+                (Hit::Tab(i), MouseButton::Middle) | (Hit::Close(i), MouseButton::Left) => self.close_tab(i),
                 (Hit::Tab(i), MouseButton::Left) => {
                     self.active = i;
                     self.drag_tab = Some(i);
@@ -677,6 +711,9 @@ impl App {
         }
         // Arrastre de una pestaña: ocupa el lugar que está bajo el ratón.
         if let Some(from) = self.drag_tab {
+            if self.drop_detaches() {
+                return;
+            }
             let to = self.tab_slot_at(x);
             if from != to {
                 self.move_tab(from, to);
@@ -762,11 +799,14 @@ impl App {
     }
 }
 
-impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.gfx.is_some() {
-            return;
-        }
+impl Win {
+    /// Crea la ventana en pantalla, del tamaño y en el lugar pedidos (si se indican).
+    fn open(
+        &mut self,
+        el: &ActiveEventLoop,
+        size: Option<PhysicalSize<u32>>,
+        pos: Option<PhysicalPosition<i32>>,
+    ) -> Result<(), String> {
         #[allow(unused_mut)]
         let mut attrs = Window::default_attributes()
             .with_title(APP_NAME)
@@ -781,26 +821,29 @@ impl ApplicationHandler<UserEvent> for App {
             attrs = WindowAttributesExtWayland::with_name(attrs, "novaterm", "novaterm");
             attrs = WindowAttributesExtX11::with_name(attrs, "novaterm", "novaterm");
         }
-        let window = Arc::new(el.create_window(attrs).expect("no se pudo crear la ventana"));
-        let context = softbuffer::Context::new(window.clone()).expect("softbuffer: contexto");
-        let surface = softbuffer::Surface::new(&context, window.clone()).expect("softbuffer: superficie");
+        if let Some(size) = size {
+            attrs = attrs.with_inner_size(size);
+        }
+        if let Some(pos) = pos {
+            attrs = attrs.with_position(pos);
+        }
+        let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+        let context = softbuffer::Context::new(window.clone()).map_err(|e| e.to_string())?;
+        let surface = softbuffer::Surface::new(&context, window.clone()).map_err(|e| e.to_string())?;
 
         self.scale = window.scale_factor();
         self.fonts.set_size(self.font_px * self.scale as f32);
         self.gfx = Some(Gfx { window, surface, _context: context });
-        self.new_tab(false);
+        Ok(())
     }
 
-    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
-        match event {
-            UserEvent::Term(id, ev) => self.on_term_event(id, ev, el),
-            UserEvent::Update(msg) => self.on_update(msg, el),
-        }
+    fn window_id(&self) -> Option<WindowId> {
+        self.gfx.as_ref().map(|g| g.window.id())
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn on_window_event(&mut self, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => self.closed = true,
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(_) => self.resize_all(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -811,7 +854,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.mods = m.state();
                 self.refresh_link();
             }
-            WindowEvent::KeyboardInput { event, .. } => self.on_key(event, el),
+            WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
             WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position.x, position.y),
             WindowEvent::CursorLeft { .. } => {
                 self.mouse_inside = false;
@@ -823,7 +866,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_redraw();
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button, el),
+            WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
@@ -852,6 +895,107 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
+/// El programa: todas las ventanas abiertas, en un solo proceso.
+struct App {
+    proxy: EventLoopProxy<UserEvent>,
+    windows: Vec<Win>,
+}
+
+impl App {
+    /// Pasa una pestaña de la ventana `w` a una ventana nueva; la shell sigue corriendo.
+    fn detach_tab(&mut self, w: usize, tab: usize, el: &ActiveEventLoop) {
+        let src = &self.windows[w];
+        let Some(g) = src.gfx.as_ref().filter(|_| tab < src.sessions.len()) else { return };
+        // Maximizada se usa el tamaño normal, para que la ventana nueva no tape todo.
+        let big = g.window.is_maximized() || g.window.fullscreen().is_some();
+        let size = (!big).then(|| g.window.inner_size());
+        // La ventana nueva aparece donde se soltó (en Wayland el lugar lo elige el escritorio).
+        let pos = g.window.inner_position().ok().map(|p| {
+            PhysicalPosition::new(p.x + src.mouse.0 as i32 - 60, p.y + src.mouse.1 as i32 - 15)
+        });
+
+        let mut win = Win::new(self.proxy.clone());
+        win.font_px = src.font_px;
+        win.update = src.update.clone();
+        // La ventana se crea antes de sacar la pestaña: si falla, no se pierde nada.
+        if let Err(e) = win.open(el, size, pos) {
+            eprintln!("No se pudo abrir otra ventana: {e}");
+            return;
+        }
+        win.sessions.push(self.windows[w].take_tab(tab));
+        win.resize_all();
+        win.update_title();
+        self.windows.push(win);
+    }
+
+    fn on_update(&mut self, msg: update::Msg, el: &ActiveEventLoop) {
+        let status = match msg {
+            update::Msg::Available(tag) => update::Status::Available(tag),
+            update::Msg::Failed(tag, err) => {
+                eprintln!("No se pudo actualizar: {err}");
+                update::Status::Failed(tag)
+            }
+            // La versión nueva ya se está abriendo.
+            update::Msg::Restart => return el.exit(),
+        };
+        self.set_update(status);
+    }
+
+    /// Todas las ventanas muestran el mismo estado de actualización.
+    fn set_update(&mut self, status: update::Status) {
+        for win in &mut self.windows {
+            if win.update != status {
+                win.update = status.clone();
+                win.request_redraw();
+            }
+        }
+    }
+
+    /// Cierra las ventanas sin pestañas; con la última termina el programa.
+    fn close_finished(&mut self, el: &ActiveEventLoop) {
+        self.windows.retain(|w| !w.closed);
+        if self.windows.is_empty() {
+            el.exit();
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if !self.windows.is_empty() {
+            return;
+        }
+        let mut win = Win::new(self.proxy.clone());
+        win.open(el, None, None).expect("no se pudo crear la ventana");
+        win.new_tab(false);
+        self.windows.push(win);
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            // La pestaña puede haber cambiado de ventana.
+            UserEvent::Term(id, ev) => {
+                if let Some(win) = self.windows.iter_mut().find(|w| w.sessions.iter().any(|s| s.id == id)) {
+                    win.on_term_event(id, ev);
+                }
+            }
+            UserEvent::Update(msg) => self.on_update(msg, el),
+        }
+        self.close_finished(el);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(w) = self.windows.iter().position(|w| w.window_id() == Some(id)) else { return };
+        self.windows[w].on_window_event(event);
+        if let Some(tab) = self.windows[w].detach.take() {
+            self.detach_tab(w, tab, el);
+        }
+        let status = self.windows[w].update.clone();
+        self.set_update(status);
+        self.close_finished(el);
+    }
+}
+
 fn main() {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
@@ -859,7 +1003,7 @@ fn main() {
     update::cleanup();
     paste::cleanup();
     update::start_checker(event_loop.create_proxy());
-    let mut app = App::new(event_loop.create_proxy());
+    let mut app = App { proxy: event_loop.create_proxy(), windows: Vec::new() };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Error: {e}");
     }
