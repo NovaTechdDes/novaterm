@@ -88,6 +88,7 @@ pub fn draw_terminal<L: alacritty_terminal::event::EventListener>(
     y0: usize,
     focused: bool,
     hover_link: Option<&Link>,
+    found: Option<&alacritty_terminal::term::search::Match>,
 ) {
     let (cw, ch) = (fonts.cell_w, fonts.cell_h);
     let content = term.renderable_content();
@@ -133,7 +134,12 @@ pub fn draw_terminal<L: alacritty_terminal::event::EventListener>(
             bg = colors::SELECTION_BG;
         }
 
-        let is_cursor = cursor_visible && cursor.point == point;
+        let coincide = !cell.flags.contains(Flags::HIDDEN) && found.is_some_and(|rango| rango.contains(&point));
+        if coincide {
+            fg = 0x201600;
+            bg = 0xffcf67;
+        }
+        let is_cursor = cursor_visible && cursor.point == point && !coincide;
         if is_cursor {
             if focused && cursor.shape == CursorShape::Block {
                 bg = cursor_color;
@@ -170,6 +176,25 @@ pub fn draw_terminal<L: alacritty_terminal::event::EventListener>(
                 frame.fill_rect(x + w - 1, y, 1, ch, cursor_color);
             }
         }
+    }
+}
+
+pub fn draw_search(frame: &mut Frame, fonts: &mut Fonts, search: &crate::search::Search, top: usize, arriba: bool) {
+    let alto = fonts.cell_h + 12;
+    let y = if arriba { top } else { frame.h.saturating_sub(alto).max(top) };
+    let espacio = 8;
+    frame.fill_rect(0, y, frame.w, alto, 0x262c35);
+    let disponible = frame.w.saturating_sub(2 * espacio);
+    let atajos = if search.checked && search.current.is_none() { "Sin coincidencias · Esc cierra" }
+        else { "Enter siguiente · Mayús+Enter anterior · Esc cierra" };
+    let ancho_atajos = atajos.chars().count() * fonts.cell_w;
+    let mostrar_atajos = disponible > ancho_atajos + 18 * fonts.cell_w;
+    let ancho_consulta = if mostrar_atajos { disponible - ancho_atajos - espacio } else { disponible };
+    let caracteres = ancho_consulta / fonts.cell_w;
+    let extremo: String = search.query.chars().skip(search.query.chars().count().saturating_sub(caracteres.saturating_sub(9))).collect();
+    frame.draw_text(fonts, &format!("Buscar: {extremo}▏"), espacio, y + 6, 0xf5f6f8, ancho_consulta);
+    if mostrar_atajos {
+        frame.draw_text(fonts, atajos, frame.w - espacio - ancho_atajos, y + 6, 0xd2d7df, ancho_atajos);
     }
 }
 

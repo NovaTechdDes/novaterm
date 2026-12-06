@@ -9,12 +9,14 @@
 
 mod blocks;
 mod colors;
+mod copy;
 mod cwd;
 mod font;
 mod input;
 mod links;
 mod paste;
 mod render;
+mod search;
 mod session;
 mod update;
 
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::NamedColor;
@@ -107,6 +109,7 @@ struct Win {
     /// Ya no quedan pestañas: `App` cierra la ventana.
     closed: bool,
     saved_selection: Option<(u64, Selection)>,
+    search: Option<search::Search>,
 }
 
 impl Win {
@@ -136,6 +139,7 @@ impl Win {
             detach: None,
             closed: false,
             saved_selection: None,
+            search: None,
         }
     }
 
@@ -320,6 +324,7 @@ impl Win {
     }
 
     fn resize_all(&mut self) {
+        if let Some(search) = self.search.as_mut() { search.invalidate(); }
         let size = self.grid_size();
         let (cw, ch) = (self.fonts.cell_w, self.fonts.cell_h);
         for s in &mut self.sessions {
@@ -338,10 +343,13 @@ impl Win {
 
     fn copy_selection(&mut self) {
         let Some(s) = self.sessions.get(self.active) else { return };
-        let text = s.term.lock().selection_to_string();
+        let text = copy::selection_text(&s.term.lock());
         if let (Some(text), Some(cb)) = (text, self.clipboard.as_mut()) {
             if !text.is_empty() {
                 let _ = cb.set_text(text);
+                // Una selección copiada queda fija, aunque falte el evento de soltar.
+                self.left_down = false;
+                self.autoscroll = None;
             }
         }
     }
@@ -410,6 +418,7 @@ impl Win {
         match event {
             TermEvent::Wakeup => {
                 if is_active {
+                    if let Some(search) = self.search.as_mut() { search.invalidate(); }
                     self.request_redraw();
                 }
             }
@@ -460,6 +469,41 @@ impl Win {
         }
     }
 
+    // ---------- Búsqueda ----------
+
+    fn find_text(&mut self, direction: Direction) {
+        if let (Some(search), Some(session)) = (self.search.as_mut(), self.sessions.get(self.active)) {
+            let mut term = session.term.lock();
+            search.find(&term, direction);
+            if let Some(found) = &search.current { term.scroll_to_point(*found.start()); }
+        }
+        self.request_redraw();
+    }
+
+    fn search_key(&mut self, event: &winit::event::KeyEvent, ctrl: bool, shift: bool, alt: bool) {
+        let Some(search) = self.search.as_mut() else { return };
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => { self.search = None; self.request_redraw(); return; }
+            Key::Named(NamedKey::Enter) => { self.find_text(if shift { Direction::Left } else { Direction::Right }); return; }
+            Key::Named(NamedKey::Backspace) => { search.query.pop(); }
+            Key::Character(text) if ctrl && !alt && text.eq_ignore_ascii_case("v") => {
+                if let Some(text) = self.clipboard.as_mut().and_then(|clipboard| clipboard.get_text().ok()) {
+                    let libre = 256usize.saturating_sub(search.query.chars().count());
+                    search.query.extend(text.chars().filter(|c| !c.is_control()).take(libre));
+                }
+            }
+            _ if !ctrl && !alt => {
+                if let Some(text) = &event.text {
+                    let libre = 256usize.saturating_sub(search.query.chars().count());
+                    search.query.extend(text.chars().filter(|c| !c.is_control()).take(libre));
+                }
+            }
+            _ => return,
+        }
+        search.compile();
+        self.find_text(Direction::Left);
+    }
+
     // ---------- Teclado ----------
 
     fn on_key(&mut self, event: winit::event::KeyEvent) {
@@ -471,6 +515,20 @@ impl Win {
             Key::Character(s) => s.chars().next().map(|c| c.to_ascii_lowercase()),
             _ => None,
         };
+
+        let session_id = self.sessions.get(self.active).map(|session| session.id);
+        if self.search.as_ref().is_some_and(|search| Some(search.session_id) != session_id) { self.search = None; }
+        if ctrl && !shift && !alt && ch == Some('f') {
+            if !event.repeat && self.search.is_none() { self.search = session_id.map(search::Search::new); }
+            return self.request_redraw();
+        }
+        if self.search.is_some() {
+            if ctrl && !alt && matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
+                self.search = None;
+                return self.switch_tab(if shift { -1 } else { 1 });
+            }
+            return self.search_key(&event, ctrl, shift, alt);
+        }
 
         // Atajos propios de la aplicación.
         if ctrl && shift && !alt {
@@ -881,6 +939,8 @@ impl Win {
         let pad = self.padding();
         let titles: Vec<&str> = self.sessions.iter().map(|s| s.title.as_str()).collect();
         let update_label = self.update.label();
+        let session_id = self.sessions.get(self.active).map(|session| session.id);
+        if self.search.as_ref().is_some_and(|search| Some(search.session_id) != session_id) { self.search = None; }
         let Some(gfx) = self.gfx.as_mut() else { return };
         let size = gfx.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
@@ -893,13 +953,20 @@ impl Win {
         if let Some(s) = self.sessions.get(self.active) {
             let term = s.term.lock();
             frame.clear(self.palette.index(NamedColor::Background as usize, term.colors()));
-            render::draw_terminal(&mut frame, &mut self.fonts, &self.palette, &term, pad, bar.height + pad, self.focused, self.hover_link.as_ref());
+            render::draw_terminal(&mut frame, &mut self.fonts, &self.palette, &term, pad, bar.height + pad, self.focused, self.hover_link.as_ref(), self.search.as_ref().and_then(|search| search.current.as_ref()));
         } else {
             frame.clear(colors::DEFAULT_BG);
         }
         let hover_x = (self.hover != Hit::Nothing).then_some(self.mouse.0 as usize);
         bar.draw(&mut frame, &mut self.fonts, &titles, self.active, hover_x, update_label.as_deref());
 
+        if let Some(search) = &self.search {
+            let arriba = !search.current.as_ref().is_some_and(|found| self.sessions.get(self.active).is_some_and(|session| {
+                let fila = found.start().line.0 + session.term.lock().grid().display_offset() as i32;
+                fila == 0
+            }));
+            render::draw_search(&mut frame, &mut self.fonts, search, bar.height, arriba);
+        }
         let _ = buffer.present();
     }
 }
@@ -983,6 +1050,8 @@ impl Win {
                 if !focused {
                     // Si la ventana pierde el foco, puede no llegar el aviso de soltar.
                     self.drag_tab = None;
+                    self.left_down = false;
+                    self.autoscroll = None;
                 }
                 if let Some(s) = self.sessions.get(self.active) {
                     let report = {

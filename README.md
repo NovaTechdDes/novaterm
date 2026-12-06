@@ -62,6 +62,7 @@ En Windows basta con instalar Rust (rustup) y ejecutar `cargo build --release`. 
 | Arrastrar una pestaña fuera de la ventana | Pasarla a una ventana nueva (con la ventana maximizada: soltarla sobre el texto) |
 | `Ctrl+V` / `Ctrl+Shift+V` | Pegar texto, archivos (su ruta) o una imagen (se guarda como PNG temporal y se escribe su ruta) |
 | `Ctrl+Shift+C` | Copiar |
+| `Ctrl+F` | Buscar texto en la pestaña activa y su historial; Enter siguiente, Mayús+Enter anterior, Esc cierra |
 | Clic derecho | Copia si hay selección; si no, pega |
 | Doble / triple clic | Seleccionar palabra / línea |
 | Arrastrar la selección por encima o por debajo del texto / rueda mientras se selecciona | Seleccionar más allá de lo que se ve (la pantalla se desplaza) |
