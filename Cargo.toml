@@ -1,6 +1,6 @@
 [package]
 name = "novaterm"
-version = "0.8.2"
+version = "0.8.3"
 edition = "2024"
 description = "Terminal ligera para Linux y Windows, pensada para usar Claude Code y Codex"
 license = "MIT"

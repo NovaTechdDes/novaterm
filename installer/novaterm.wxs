@@ -43,6 +43,32 @@
       <File Id="NovaTermExe" Source="$(var.ExePath)" Name="novaterm.exe" KeyPath="yes" />
     </Component>
 
+    <!-- Menú contextual de Windows: abrir una carpeta con NovaTerm. -->
+    <Component Id="DirectoryContextMenu" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\NovaTerm">
+        <RegistryValue Type="string" Value="Abrir con NovaTerm" />
+        <RegistryValue Name="Icon" Type="string" Value="[#NovaTermExe]" />
+        <RegistryKey Key="command">
+          <RegistryValue Type="string" Value="&quot;[#NovaTermExe]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </RegistryKey>
+      <RegistryValue Root="HKLM" Key="Software\Novatech\NovaTerm" Name="DirectoryContextMenu"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Menú contextual del fondo de una carpeta: abrir NovaTerm en esa ubicación. -->
+    <Component Id="DirectoryBackgroundContextMenu" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\NovaTerm">
+        <RegistryValue Type="string" Value="Abrir NovaTerm aqu&#237;" />
+        <RegistryValue Name="Icon" Type="string" Value="[#NovaTermExe]" />
+        <RegistryKey Key="command">
+          <RegistryValue Type="string" Value="&quot;[#NovaTermExe]&quot; &quot;%V&quot;" />
+        </RegistryKey>
+      </RegistryKey>
+      <RegistryValue Root="HKLM" Key="Software\Novatech\NovaTerm" Name="DirectoryBackgroundContextMenu"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <!-- Menú Inicio (siempre) -->
     <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
       <Shortcut Id="StartMenuShortcut" Name="NovaTerm" Description="Terminal NovaTerm"
@@ -69,6 +95,8 @@
 
     <Feature Id="Main" Title="NovaTerm" Level="1">
       <ComponentRef Id="MainExe" />
+      <ComponentRef Id="DirectoryContextMenu" />
+      <ComponentRef Id="DirectoryBackgroundContextMenu" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
       <ComponentRef Id="StartupShortcut" />

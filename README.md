@@ -21,7 +21,8 @@ En Windows lo más cómodo es el instalador `novaterm-windows-x86_64.msi`: insta
 - **Abrir NovaTerm al iniciar Windows**: al encender la computadora e iniciar sesión se abre una terminal.
 
 Se desinstala desde *Configuración → Aplicaciones*. El instalador se genera con WiX a partir de
-`installer/novaterm.wxs`.
+`installer/novaterm.wxs` y agrega las opciones **Abrir con NovaTerm** y **Abrir NovaTerm aquí**
+al menú contextual de carpetas en Windows.
 
 ## Actualizaciones
 
