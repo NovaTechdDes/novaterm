@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -145,16 +146,39 @@ fn shell() -> Option<tty::Shell> {
     None
 }
 
-/// Carpeta inicial: el primer argumento si es una carpeta (`novaterm ~/proyecto`), si no el home.
-fn start_dir() -> Option<std::path::PathBuf> {
-    std::env::args_os()
-        .nth(1)
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_dir())
-        .or_else(home_dir)
+/// Carpeta inicial: el primer argumento (`novaterm ~/proyecto`), si no la variable de entorno
+/// `NOVATERM_DIR` y si no el home. Se ignoran las que no sean una carpeta.
+fn start_dir() -> Option<PathBuf> {
+    first_dir([std::env::args_os().nth(1), std::env::var_os("NOVATERM_DIR")]).or_else(home_dir)
+}
+
+/// La primera de las opciones que sea una carpeta que existe.
+fn first_dir(options: [Option<OsString>; 2]) -> Option<PathBuf> {
+    options.into_iter().flatten().map(PathBuf::from).find(|p| p.is_dir())
 }
 
 fn home_dir() -> Option<std::path::PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).map(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_dir_order() {
+        let arg = std::env::temp_dir();
+        let var = std::env::current_dir().unwrap();
+        let missing = arg.join("novaterm-no-existe");
+        let first = |a: Option<&PathBuf>, b: Option<&PathBuf>| {
+            first_dir([a.map(|p| p.clone().into_os_string()), b.map(|p| p.clone().into_os_string())])
+        };
+
+        assert_eq!(first(Some(&arg), Some(&var)), Some(arg.clone()));
+        assert_eq!(first(None, Some(&var)), Some(var.clone()));
+        assert_eq!(first(Some(&missing), Some(&var)), Some(var.clone()));
+        assert_eq!(first(None, Some(&missing)), None);
+        assert_eq!(first(None, None), None);
+    }
 }

@@ -37,6 +37,16 @@ barra de pestañas. Al apretarlo:
 Solo se considera versión nueva si cambió `version` en `Cargo.toml`. Usa `curl` y `tar`, que ya vienen
 con Windows 10 y con Linux. Para desactivarlo, define la variable de entorno `NOVATERM_NO_UPDATE=1`.
 
+## Carpeta inicial
+
+NovaTerm se abre en tu carpeta de usuario. Para elegir otra:
+
+- **Siempre:** define la variable de entorno `NOVATERM_DIR`. En Windows: `setx NOVATERM_DIR "C:\proyectos"`
+  (la ven los programas que se abran después). No se pierde al actualizar.
+- **Solo esa vez:** pásala como argumento: `novaterm C:\proyectos`. Tiene prioridad sobre la variable.
+
+Si la carpeta no existe, se ignora.
+
 ## Compilar
 
 ```bash
